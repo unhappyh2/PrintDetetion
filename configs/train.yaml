@@ -1,5 +1,5 @@
 model: yolov8n.pt
-imgsz: 640
+imgsz: 640  # 须与 configs/verify.json 的 imgsz 保持一致 (训练=导出=验证)
 epochs: 100
 batch: 16
 patience: 20

@@ -15,5 +15,8 @@ outputs/*
 # ultralytics 产物
 runs/
 
+# 生成物: 含机器绝对路径, 勿提交
+configs/dataset.yaml
+
 # macOS
 .DS_Store

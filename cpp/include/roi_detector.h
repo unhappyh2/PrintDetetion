@@ -33,7 +33,8 @@ struct Rect {
     int height = 0;
 };
 
-// 单通道 8-bit 掩码 (0/255), 非拥有指针 — 指向结果结构体内嵌缓冲。
+// 单通道 8-bit 掩码 (0/255), 非拥有指针 — 指向实现层拥有的缓冲,
+// 生命周期与对应 RoiDetectResult 一致 (阶段二实现决定存储方式)。
 struct Mask8U {
     int width = 0;
     int height = 0;
