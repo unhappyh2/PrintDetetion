@@ -53,7 +53,9 @@ datasets/
 
 ## 3. 全流程指令
 
-### Step 1 — 自动标框 (Mac/4070 均可)
+### Step 1 — 标注 (两条路线, 管线只认 `datasets/labels/*.txt` YOLO 格式, 谁生成无所谓)
+
+#### 路线 A: 半自动 (默认, 深色背景+亮产品场景)
 
 ```bash
 uv run printdetetion preannotate \
@@ -66,23 +68,49 @@ uv run printdetetion preannotate \
 
 产出:
 - `datasets/labels/<stem>.txt` — YOLO 标注 (`0 cx cy w h` 归一化)
-- `outputs/preannot/<stem>.jpg` — 带框缩略图 (人工快筛用)
+- `outputs/preannot/<stem>.jpg` — 带框缩略图 (灰度, 人工快筛用)
 - `_skip_report.json` — 淘汰清单 (`NO_CONTOUR`/`AREA_TOO_SMALL`/`AREA_TOO_LARGE`/`SIDE_TOO_SMALL`/`READ_FAILED`), 淘汰图不进训练, 无需处理
 
-**安全机制**: `labels/` 目录若已有历史 `.txt` 会直接报错拒跑 (防新旧标注混淆) — 重跑前清空或换目录。
-
-### Step 2 — 人工快筛 (10–20 分钟)
-
-翻 `outputs/preannot/` 缩略图: 框准的不动; 坏框的用 labelimg 修:
+之后人工快筛 (10–20 分钟): 翻 `outputs/preannot/` 缩略图, 框准的不动; 坏框的用 labelimg 修:
 
 ```bash
 uv run pip install labelimg      # 一次性
 labelimg datasets/raw datasets/labels
 ```
 
-labelimg 左侧选 YOLO 格式, 直接编辑 `datasets/labels/` 的 txt。
+labelimg 里切 YOLO 格式 (左侧 `PascalVOC` 按钮点成 `YOLO`), 直接编辑 `datasets/labels/` 的 txt。
 
-### Step 3 — 划分
+**安全机制**: `labels/` 目录若已有历史 `.txt` 会直接报错拒跑 (防新旧标注混淆) — 重跑前清空或换目录。
+
+**自动框大面积不准时**: 先别调参, 拿原图目录 + `outputs/preannot` 做诊断 (各失败原因占比 / Otsu 阈值分布), 或直接转路线 B。
+
+#### 路线 B: 纯人工 (labelimg, 简单直接)
+
+```bash
+uv run pip install labelimg
+mkdir -p datasets/labels
+echo print > classes.txt             # 类别文件: 单类 "print"
+uv run labelimg datasets/raw datasets/labels classes.txt
+# 参数顺序: 图像目录 → 标注保存目录 → 类别文件
+```
+
+GUI 三个关键动作:
+1. **切 YOLO 格式** — 左侧 `PascalVOC` 按钮点成 `YOLO` (默认 VOC, 忘切存出来是 xml, 白干)
+2. **画框** — `W` 从产品一角拖到对角, 类别选 `print`
+3. **保存+下一张** — `Ctrl+S` 然后 `D`
+
+要点: **粗框即可**, 完整包住印刷品、宁大勿小, 不用像素级贴合 (粗定位不吃 tight box)。整图视图直接拖, 不用放大。
+
+labelimg 起不来 (Mac Qt 兼容) → 换 X-AnyLabeling (GitHub `CVHub520/X-AnyLabeling` release 包, 还带 SAM 点两下自动框)。
+
+标注完成检查:
+
+```bash
+ls datasets/raw | grep -ciE 'jpg|png'   # 图数
+ls datasets/labels/*.txt | wc -l        # 标注数, 应相等 (少几张也行, 缺标注的图不进训练)
+```
+
+### Step 2 — 划分
 
 ```bash
 uv run printdetetion split \
@@ -97,7 +125,7 @@ uv run printdetetion split \
 - `dataset_root` 非空会报错拒跑 (防残留孤儿样本)
 - 生成 `configs/dataset.yaml` (含机器绝对路径, 已 gitignore, **勿提交**)
 
-### Step 4 — 训练 (4070; Mac 可 `epochs: 1` 小跑验证流程)
+### Step 3 — 训练 (4070; Mac 可 `epochs: 1` 小跑验证流程)
 
 ```bash
 uv run printdetetion train --config configs/train.yaml --data configs/dataset.yaml
@@ -106,7 +134,7 @@ uv run printdetetion train --config configs/train.yaml --data configs/dataset.ya
 - 设备自适应 `cuda > mps > cpu`, 打印实际所选设备
 - 产物: `models/train/weights/best.pt`
 
-### Step 5 — 导出 ONNX
+### Step 4 — 导出 ONNX
 
 ```bash
 uv run printdetetion export \
@@ -117,7 +145,7 @@ uv run printdetetion export \
 - 静态输入 640×640, `dynamic=False`, `half=False` (FP16 留给 TensorRT)
 - 产物: 权重旁 `best.onnx`
 
-### Step 6 — 推理测试 (测试集)
+### Step 5 — 推理测试 (测试集)
 
 ```bash
 uv run printdetetion verify \
@@ -194,6 +222,7 @@ trtexec --onnx=models/train/weights/best.onnx --saveEngine=models/best_fp16.engi
 
 | 症状 | 原因 → 处理 |
 |---|---|
+| 缩略图全是灰度 | 设计使然 (检测链路按 spec 用 `IMREAD_GRAYSCALE` 读图, 缩略图从灰度图渲染), 不影响标注质量 |
 | preannotate 报 `labels 目录已有历史标注` | 清空 `datasets/labels/` 或换目录 |
 | split 报 `dataset_root 已有历史数据` | 清空 `datasets/split/` |
 | split 报 `val 样本不足` | 数据太少, 补图 |
