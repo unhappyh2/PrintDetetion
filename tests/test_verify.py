@@ -1,0 +1,57 @@
+import numpy as np
+import pytest
+
+from printdetetion.verify import letterbox_params, box_to_original, iou, nms_single_class
+
+
+def test_letterbox_params_8k_wide_image():
+    # 8192x4096 → S=640: r=640/8192, 新尺寸 640x320, pad_y=(640-320)//2=160
+    r, nw, nh, px, py = letterbox_params(8192, 4096, 640)
+    assert r == pytest.approx(640 / 8192)
+    assert (nw, nh) == (640, 320)
+    assert px == 0
+    assert py == 160
+
+
+def test_letterbox_params_tall_image():
+    # 4000x8000 → S=800
+    r, nw, nh, px, py = letterbox_params(4000, 8000, 800)
+    assert (nw, nh) == (400, 800)
+    assert px == 200
+    assert py == 0
+
+
+def test_box_roundtrip_subpixel():
+    """框 → letterbox 空间 → 反算原图, 误差 < 1px (训推一致性验收线)。"""
+    W, H, S = 8192, 4096, 640
+    r, nw, nh, px, py = letterbox_params(W, H, S)
+    for x1, y1, x2, y2 in [(100.0, 50.0, 5000.0, 3000.0), (0.0, 0.0, 8191.0, 4095.0)]:
+        bx1, by1 = x1 * r + px, y1 * r + py
+        bx2, by2 = x2 * r + px, y2 * r + py
+        ox1, oy1, ox2, oy2 = box_to_original((bx1, by1, bx2, by2), r, px, py, W, H)
+        assert abs(ox1 - x1) < 1e-6 and abs(oy1 - y1) < 1e-6
+        assert abs(ox2 - x2) < 1e-6 and abs(oy2 - y2) < 1e-6
+
+
+def test_box_to_original_clamps():
+    r, nw, nh, px, py = letterbox_params(1000, 1000, 640)
+    # 推理框略超 letterbox 有效区 → clamp 到 [0, W-1]
+    x1, y1, x2, y2 = box_to_original((-5.0, -5.0, 700.0, 700.0), r, px, py, 1000, 1000)
+    assert x1 == 0.0 and y1 == 0.0
+    assert x2 <= 999.0 and y2 <= 999.0
+
+
+def test_iou_disjoint_and_identical():
+    assert iou((0, 0, 10, 10), (20, 20, 30, 30)) == 0.0
+    assert iou((0, 0, 10, 10), (0, 0, 10, 10)) == pytest.approx(1.0)
+
+
+def test_nms_single_class_suppresses_overlap():
+    boxes = [(0, 0, 10, 10), (1, 1, 11, 11), (50, 50, 60, 60)]
+    scores = [0.9, 0.8, 0.7]
+    keep = nms_single_class(boxes, scores, iou_thresh=0.5)
+    assert keep == [0, 2]
+
+
+def test_nms_single_class_empty():
+    assert nms_single_class([], [], iou_thresh=0.5) == []
