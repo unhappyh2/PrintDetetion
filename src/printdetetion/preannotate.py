@@ -4,7 +4,6 @@
 """
 
 import json
-from dataclasses import dataclass
 from pathlib import Path
 
 import cv2 as cv
@@ -18,15 +17,6 @@ PREANNOTATE_DEFAULTS = {
     "size_filter": {"min_area_ratio": 0.005, "max_area_ratio": 0.95, "min_side_px": 64},
     "thumbnail_long_edge": 1600,
 }
-
-
-@dataclass
-class SkipInfo:
-    """预标注淘汰记录: 文件名 + 原因码 + 参考值。"""
-
-    filename: str
-    reason_code: str  # NO_CONTOUR / AREA_TOO_SMALL / AREA_TOO_LARGE / SIDE_TOO_SMALL
-    detail: str = ""
 
 
 def _binarize(gray: np.ndarray, params: dict) -> np.ndarray:
@@ -97,13 +87,20 @@ def _to_yolo_line(box: tuple[int, int, int, int], img_w: int, img_h: int) -> str
 
 
 def _save_thumbnail(img: np.ndarray, box: tuple[int, int, int, int], out_path: Path, long_edge: int) -> None:
-    """带框缩略图, 长边缩到 long_edge, 供人工快筛。"""
-    vis = img.copy()
-    x, y, w, h = box
-    cv.rectangle(vis, (x, y), (x + w, y + h), (0, 0, 255), max(2, vis.shape[1] // 400))
-    r = long_edge / max(vis.shape[0], vis.shape[1])
+    """带框缩略图: 先缩后画, 避免 16K 全图拷贝; 灰度图上框为黑色描边。"""
+    h, w = img.shape[:2]
+    r = min(1.0, long_edge / max(h, w))
     if r < 1.0:
-        vis = cv.resize(vis, (int(vis.shape[1] * r), int(vis.shape[0] * r)), interpolation=cv.INTER_AREA)
+        vis = cv.resize(img, (int(w * r), int(h * r)), interpolation=cv.INTER_AREA)
+    else:
+        vis = img.copy()
+    vh, vw = vis.shape[:2]
+    x, y, bw, bh = box
+    cv.rectangle(vis,
+                 (int(x * r), int(y * r)),
+                 (int((x + bw) * r), int((y + bh) * r)),
+                 0,  # 灰度图: 黑色描边
+                 max(2, min(vw, vh) // 400))
     cv.imwrite(str(out_path), vis)
 
 
@@ -116,6 +113,10 @@ def run_preannotate(images_dir: Path, labels_dir: Path, thumbs_dir: Path, skip_p
     if not images_dir.is_dir():
         raise FileNotFoundError(f"图像目录不存在: {images_dir}")
     labels_dir = Path(labels_dir)
+    if labels_dir.exists() and any(labels_dir.glob("*.txt")):
+        stale = sorted(p.name for p in labels_dir.glob("*.txt"))
+        raise FileExistsError(
+            f"labels 目录已有历史标注, 重跑会与本次结果混淆 (清理或换目录): {labels_dir}, 例如: {', '.join(stale[:3])}")
     thumbs_dir = Path(thumbs_dir)
     labels_dir.mkdir(parents=True, exist_ok=True)
     thumbs_dir.mkdir(parents=True, exist_ok=True)
@@ -124,19 +125,31 @@ def run_preannotate(images_dir: Path, labels_dir: Path, thumbs_dir: Path, skip_p
     files = sorted(p for p in images_dir.iterdir() if p.suffix.lower() in exts)
     skips: list[dict] = []
     labeled = 0
-    for p in files:
+    seen_stems: set[str] = set()
+    for i, p in enumerate(files, 1):
+        print(f"preannotate: [{i}/{len(files)}] {p.name}")
+        if p.stem in seen_stems:
+            skips.append({"filename": p.name, "reason_code": "STEM_COLLISION",
+                          "detail": f"stem={p.stem} 已处理"})
+            continue
+        seen_stems.add(p.stem)
         img = cv.imread(str(p), cv.IMREAD_GRAYSCALE)
         if img is None:
             skips.append({"filename": p.name, "reason_code": "READ_FAILED", "detail": ""})
             continue
-        box, reason, detail = _detect(img, params)
-        if box is None:
-            skips.append({"filename": p.name, "reason_code": reason, "detail": detail})
+        try:
+            box, reason, detail = _detect(img, params)
+            if box is None:
+                skips.append({"filename": p.name, "reason_code": reason, "detail": detail})
+                continue
+            (labels_dir / f"{p.stem}.txt").write_text(
+                _to_yolo_line(box, img.shape[1], img.shape[0]) + "\n", encoding="utf-8")
+            _save_thumbnail(img, box, thumbs_dir / f"{p.stem}.jpg", int(params["thumbnail_long_edge"]))
+            labeled += 1
+        except Exception as e:  # 单图失败不中断批量, 记入报告
+            skips.append({"filename": p.name, "reason_code": "ERROR",
+                          "detail": f"{type(e).__name__}: {e}"})
             continue
-        (labels_dir / f"{p.stem}.txt").write_text(
-            _to_yolo_line(box, img.shape[1], img.shape[0]) + "\n", encoding="utf-8")
-        _save_thumbnail(img, box, thumbs_dir / f"{p.stem}.jpg", int(params["thumbnail_long_edge"]))
-        labeled += 1
 
     skip_path = Path(skip_path)
     skip_path.parent.mkdir(parents=True, exist_ok=True)
