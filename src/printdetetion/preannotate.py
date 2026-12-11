@@ -3,7 +3,9 @@
 与阶段二 C++ 传统兜底同源算法 (spec §3.2)。
 """
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2 as cv
 import numpy as np
@@ -50,9 +52,11 @@ def _detect(gray: np.ndarray, params: dict) -> tuple[tuple[int, int, int, int] |
 
     box 非 None 时 reason_code 为 None; box 为 None 时 reason_code 必有值:
     NO_CONTOUR / AREA_TOO_SMALL / AREA_TOO_LARGE / SIDE_TOO_SMALL。
+
+    注: close(15x15, iter=2) 等效单次 close(29x29) (矩形核可复合); 前景触边时默认边界值使其保持焊接 — C++ 复刻需一致。
     """
-    if gray.dtype != np.uint8:
-        raise ValueError(f"输入必须是 uint8 灰度图, 实际 dtype={gray.dtype}")
+    if gray.dtype != np.uint8 or gray.ndim != 2:
+        raise ValueError(f"输入必须是 uint8 单通道灰度图, 实际 dtype={gray.dtype}, ndim={gray.ndim}")
     binary = _binarize(gray, params)
     contours, _ = cv.findContours(binary, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
     if not contours:
@@ -84,3 +88,59 @@ def find_product_bounding_box(gray: np.ndarray, params: dict) -> tuple[int, int,
     """
     box, _, _ = _detect(gray, params)
     return box
+
+
+def _to_yolo_line(box: tuple[int, int, int, int], img_w: int, img_h: int) -> str:
+    """归一化 YOLO txt: `class cx cy w h` (class=0)。"""
+    x, y, w, h = box
+    return f"0 {(x + w / 2) / img_w:.6f} {(y + h / 2) / img_h:.6f} {w / img_w:.6f} {h / img_h:.6f}"
+
+
+def _save_thumbnail(img: np.ndarray, box: tuple[int, int, int, int], out_path: Path, long_edge: int) -> None:
+    """带框缩略图, 长边缩到 long_edge, 供人工快筛。"""
+    vis = img.copy()
+    x, y, w, h = box
+    cv.rectangle(vis, (x, y), (x + w, y + h), (0, 0, 255), max(2, vis.shape[1] // 400))
+    r = long_edge / max(vis.shape[0], vis.shape[1])
+    if r < 1.0:
+        vis = cv.resize(vis, (int(vis.shape[1] * r), int(vis.shape[0] * r)), interpolation=cv.INTER_AREA)
+    cv.imwrite(str(out_path), vis)
+
+
+def run_preannotate(images_dir: Path, labels_dir: Path, thumbs_dir: Path, skip_path: Path, params: dict) -> dict:
+    """批量预标注。返回统计 {total, labeled, skipped}。
+
+    淘汰图不写假标注, 记入 skip 报告 (原因码来自 _detect 单源)。
+    """
+    images_dir = Path(images_dir)
+    if not images_dir.is_dir():
+        raise FileNotFoundError(f"图像目录不存在: {images_dir}")
+    labels_dir = Path(labels_dir)
+    thumbs_dir = Path(thumbs_dir)
+    labels_dir.mkdir(parents=True, exist_ok=True)
+    thumbs_dir.mkdir(parents=True, exist_ok=True)
+
+    exts = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
+    files = sorted(p for p in images_dir.iterdir() if p.suffix.lower() in exts)
+    skips: list[dict] = []
+    labeled = 0
+    for p in files:
+        img = cv.imread(str(p), cv.IMREAD_GRAYSCALE)
+        if img is None:
+            skips.append({"filename": p.name, "reason_code": "READ_FAILED", "detail": ""})
+            continue
+        box, reason, detail = _detect(img, params)
+        if box is None:
+            skips.append({"filename": p.name, "reason_code": reason, "detail": detail})
+            continue
+        (labels_dir / f"{p.stem}.txt").write_text(
+            _to_yolo_line(box, img.shape[1], img.shape[0]) + "\n", encoding="utf-8")
+        _save_thumbnail(img, box, thumbs_dir / f"{p.stem}.jpg", int(params["thumbnail_long_edge"]))
+        labeled += 1
+
+    skip_path = Path(skip_path)
+    skip_path.parent.mkdir(parents=True, exist_ok=True)
+    skip_path.write_text(json.dumps(skips, ensure_ascii=False, indent=2), encoding="utf-8")
+    stats = {"total": len(files), "labeled": labeled, "skipped": len(skips)}
+    print(f"preannotate: total={stats['total']} labeled={stats['labeled']} skipped={stats['skipped']}")
+    return stats

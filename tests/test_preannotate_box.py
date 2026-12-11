@@ -64,5 +64,5 @@ def test_largest_contour_wins_with_multiple_blobs():
 def test_defaults_match_configs_preannotate_json():
     import json
     from pathlib import Path
-    cfg = json.loads(Path("configs/preannotate.json").read_text())
+    cfg = json.loads((Path(__file__).resolve().parents[1] / "configs" / "preannotate.json").read_text())
     assert PREANNOTATE_DEFAULTS == cfg
