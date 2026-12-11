@@ -15,7 +15,10 @@ def load_json(path: str | Path) -> dict:
     if not p.is_file():
         raise FileNotFoundError(f"配置文件不存在: {p}")
     with p.open("r", encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"配置文件顶层必须是映射: {p}")
+    return data
 
 
 def load_yaml(path: str | Path) -> dict:
@@ -23,4 +26,7 @@ def load_yaml(path: str | Path) -> dict:
     if not p.is_file():
         raise FileNotFoundError(f"配置文件不存在: {p}")
     with p.open("r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        data = yaml.safe_load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"配置文件顶层必须是映射: {p}")
+    return data

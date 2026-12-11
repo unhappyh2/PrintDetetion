@@ -29,3 +29,17 @@ def test_load_yaml_reads_keys(tmp_path):
 def test_load_yaml_missing_file_error_message(tmp_path):
     with pytest.raises(FileNotFoundError, match="nope.yaml"):
         load_yaml(tmp_path / "nope.yaml")
+
+
+def test_load_json_rejects_non_dict_top_level(tmp_path):
+    p = tmp_path / "list.json"
+    p.write_text("[1, 2]")
+    with pytest.raises(ValueError, match="list.json"):
+        load_json(p)
+
+
+def test_load_yaml_rejects_empty_top_level(tmp_path):
+    p = tmp_path / "empty.yaml"
+    p.write_text("")
+    with pytest.raises(ValueError, match="empty.yaml"):
+        load_yaml(p)
