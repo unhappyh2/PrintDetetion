@@ -5,10 +5,12 @@ letterbox_params / box_to_original 的公式是阶段二 C++ 端逐位对齐基�
 """
 
 import json
+import time
 from pathlib import Path
 
 import cv2 as cv
 import numpy as np
+import onnxruntime as ort
 
 LETTERBOX_FILL = 114  # ultralytics 习惯补边灰度
 
@@ -70,7 +72,11 @@ def iou(a: tuple[float, float, float, float], b: tuple[float, float, float, floa
 
 
 def nms_single_class(boxes: list[tuple[float, float, float, float]], scores: list[float], iou_thresh: float) -> list[int]:
-    """贪心 NMS, 返回保留索引 (按分数降序)。"""
+    """贪心 NMS, 返回保留索引 (按分数降序)。
+
+    C++ 复刻: sorted 为稳定排序 → C++ 用 std::stable_sort 或 (score desc, index asc) 比较器,
+    勿用 std::sort (不稳定); 抑制条件为 iou > thresh (恰好等于阈值时保留)。
+    """
     order = sorted(range(len(scores)), key=lambda i: -scores[i])
     keep = []
     while order:
@@ -78,3 +84,92 @@ def nms_single_class(boxes: list[tuple[float, float, float, float]], scores: lis
         keep.append(i)
         order = [j for j in order if iou(boxes[i], boxes[j]) < iou_thresh]
     return keep
+
+
+def _preprocess(img: np.ndarray, target: int, fill: int) -> tuple[np.ndarray, tuple]:
+    """原图 → (1,3,S,S) float32 归一化张量 + letterbox 参数。
+
+    灰度单通道 → BGR 三通道 (C++ 端复刻: GRAY2BGR 等价复制通道)。
+    """
+    if img.ndim == 2:
+        img = cv.cvtColor(img, cv.COLOR_GRAY2BGR)
+    elif img.shape[2] == 1:
+        img = cv.cvtColor(img, cv.COLOR_GRAY2BGR)
+    h, w = img.shape[:2]
+    r, new_w, new_h, pad_x, pad_y = letterbox_params(w, h, target)
+    resized = cv.resize(img, (new_w, new_h), interpolation=cv.INTER_LINEAR)
+    canvas = np.full((target, target, 3), fill, dtype=np.uint8)
+    canvas[pad_y:pad_y + new_h, pad_x:pad_x + new_w] = resized
+    chw = canvas.transpose(2, 0, 1).astype(np.float32) / 255.0
+    return chw[None], (r, pad_x, pad_y, w, h)
+
+
+def _postprocess(raw: np.ndarray, conf_thresh: float, nms_iou: float) -> tuple | None:
+    """(1, 5, N) xywh+conf → 最高分框 (xyxy, conf) 或 None。
+
+    C++ 复刻注意: 此处仅取最高分保留框; NMS 语义见 nms_single_class。
+    """
+    arr = raw[0]  # (5, N)
+    xs, ys, ws, hs, confs = arr[0], arr[1], arr[2], arr[3], arr[4]
+    mask = confs >= conf_thresh
+    if not mask.any():
+        return None
+    xs, ys, ws, hs, confs = xs[mask], ys[mask], ws[mask], hs[mask], confs[mask]
+    boxes = [(x - w / 2, y - h / 2, x - w / 2 + w, y - h / 2 + h)
+             for x, y, w, h in zip(xs, ys, ws, hs)]
+    keep = nms_single_class(boxes, list(confs), nms_iou)
+    if not keep:
+        return None
+    best = keep[0]
+    return boxes[best], float(confs[best])
+
+
+def run_verify(onnx_path: str, images_dir: Path, out_json: Path, cfg: dict) -> dict:
+    """批量推理 + 反算 → boxes.json。每条: {filename, box:[x1,y1,x2,y2]|null, conf|None}。
+
+    输出为阶段二 C++ 端对齐基准 (同图同框, 坐标差 < 1px)。
+    """
+    session = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+    input_name = session.get_inputs()[0].name
+    target = int(cfg["imgsz"])
+    conf = float(cfg["conf"])
+    fill = int(cfg.get("letterbox_fill", LETTERBOX_FILL))
+    nms_iou = float(cfg.get("nms_iou", 0.5))
+
+    images_dir = Path(images_dir)
+    if not images_dir.is_dir():
+        raise FileNotFoundError(f"图像目录不存在: {images_dir}")
+    exts = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
+    files = sorted(p for p in images_dir.iterdir() if p.suffix.lower() in exts)
+
+    results = []
+    t_all = []
+    for p in files:
+        img = cv.imread(str(p), cv.IMREAD_GRAYSCALE)
+        if img is None:
+            results.append({"filename": p.name, "box": None, "conf": None})
+            continue
+        t0 = time.perf_counter()
+        tensor, (r, pad_x, pad_y, w, h) = _preprocess(img, target, fill)
+        raw = session.run(None, {input_name: tensor})[0]
+        picked = _postprocess(raw, conf, nms_iou)
+        if picked is None:
+            results.append({"filename": p.name, "box": None, "conf": None})
+        else:
+            box_net, c = picked
+            box = box_to_original(box_net, r, pad_x, pad_y, w, h)
+            # float(v): 推理输出为 float32, round 后仍是 np.float32, json 不认, 须转原生 float
+            results.append({"filename": p.name, "box": [round(float(v), 2) for v in box], "conf": round(c, 4)})
+        t_all.append((time.perf_counter() - t0) * 1000.0)
+
+    out_json = Path(out_json)
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    out_json.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+    stats = {
+        "total": len(files),
+        "detected": sum(1 for x in results if x["box"] is not None),
+        "mean_ms": round(float(np.mean(t_all)), 2) if t_all else 0.0,
+        "max_ms": round(float(np.max(t_all)), 2) if t_all else 0.0,
+    }
+    print(f"verify: {stats}")
+    return stats

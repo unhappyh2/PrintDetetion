@@ -1,0 +1,73 @@
+import json
+from pathlib import Path
+
+import cv2 as cv
+import numpy as np
+import pytest
+
+import printdetetion.verify as verify
+
+
+def _fake_session(monkeypatch, boxes_xywh, confs):
+    """伪 onnxruntime session: 输出 (1, 5, N) XYWH+conf 格式。"""
+    class FakeOutput:
+        name = "input"
+
+        def __init__(self, arr):
+            self._arr = arr
+
+        @property
+        def shape(self):
+            return self._arr.shape
+
+    class FakeSession:
+        def __init__(self, path, providers=None):
+            self.path = path
+
+        def get_inputs(self):
+            return [FakeOutput(np.zeros((1, 3, 640, 640)))]
+
+        def run(self, out_names, feeds):
+            n = len(boxes_xywh)
+            arr = np.zeros((1, 5, n), dtype=np.float32)
+            for k, (x, y, w, h) in enumerate(boxes_xywh):
+                arr[0, 0, k], arr[0, 1, k], arr[0, 2, k], arr[0, 3, k] = x, y, w, h
+                arr[0, 4, k] = confs[k]
+            return [arr]
+
+    monkeypatch.setattr(verify, "ort", type("m", (), {"InferenceSession": FakeSession}))
+
+
+def test_run_verify_writes_boxes_json(tmp_path, monkeypatch):
+    # 640x640 原图, r=1, pad=0 — 推理框即原图框, 便于精确断言
+    img = np.zeros((640, 640), dtype=np.uint8)
+    img[100:300, 200:500] = 220
+    img_path = tmp_path / "img.jpg"
+    cv.imwrite(str(img_path), img)
+
+    # letterbox 空间框 (xywh): x=200..500, y=100..300
+    _fake_session(monkeypatch, [(350.0, 200.0, 300.0, 200.0)], [0.92])
+    cfg = {"imgsz": 640, "conf": 0.25, "letterbox_fill": 114, "nms_iou": 0.5}
+    out_json = tmp_path / "boxes.json"
+    stats = verify.run_verify(
+        onnx_path="fake.onnx", images_dir=tmp_path, out_json=out_json, cfg=cfg,
+    )
+    assert stats["total"] == 1
+    data = json.loads(out_json.read_text())
+    assert data[0]["filename"] == "img.jpg"
+    x1, y1, x2, y2 = data[0]["box"]
+    assert abs(x1 - 200.0) < 1.0 and abs(y1 - 100.0) < 1.0
+    assert abs(x2 - 500.0) < 1.0 and abs(y2 - 300.0) < 1.0
+    assert data[0]["conf"] == pytest.approx(0.92, abs=1e-6)
+
+
+def test_run_verify_below_conf_writes_no_box(tmp_path, monkeypatch):
+    img = np.zeros((640, 640), dtype=np.uint8)
+    cv.imwrite(str(tmp_path / "img.jpg"), img)
+    _fake_session(monkeypatch, [(320.0, 320.0, 100.0, 100.0)], [0.10])
+    cfg = {"imgsz": 640, "conf": 0.25, "letterbox_fill": 114, "nms_iou": 0.5}
+    out_json = tmp_path / "boxes.json"
+    verify.run_verify("fake.onnx", tmp_path, out_json, cfg)
+    data = json.loads(out_json.read_text())
+    assert data[0]["box"] is None
+    assert data[0]["conf"] is None
