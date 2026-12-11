@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Data & model artifacts (大文件不进 git)
+models/*
+!models/.gitkeep
+datasets/*
+!datasets/.gitkeep
+outputs/*
+!outputs/.gitkeep
+
+# ultralytics 产物
+runs/
+
+# macOS
+.DS_Store

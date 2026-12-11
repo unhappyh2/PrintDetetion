@@ -1,0 +1,17 @@
+{
+  "binarize": {
+    "mode": "otsu",
+    "fixed_thresh": 127,
+    "bright_product": true
+  },
+  "morph": {
+    "close_kernel": 15,
+    "iterations": 2
+  },
+  "size_filter": {
+    "min_area_ratio": 0.005,
+    "max_area_ratio": 0.95,
+    "min_side_px": 64
+  },
+  "thumbnail_long_edge": 1600
+}

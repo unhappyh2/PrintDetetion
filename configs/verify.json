@@ -1,0 +1,6 @@
+{
+  "imgsz": 640,
+  "conf": 0.25,
+  "letterbox_fill": 114,
+  "nms_iou": 0.5
+}

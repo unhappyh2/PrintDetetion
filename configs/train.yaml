@@ -1,0 +1,8 @@
+model: yolov8n.pt
+imgsz: 640
+epochs: 100
+batch: 16
+patience: 20
+device: auto
+project: models
+name: train

@@ -1,0 +1,28 @@
+[project]
+name = "printdetetion"
+version = "0.1.0"
+description = "8K/16K 线扫印刷检测 CNN 粗定位 (阶段一: Python 训练与验证框架)"
+readme = "README.md"
+authors = [
+    { name = "unhappyh2", email = "qiuguanhua37@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "ultralytics>=8.3.0",
+    "opencv-python>=4.10.0",
+    "numpy>=1.26.0",
+    "pyyaml>=6.0",
+    "onnxruntime>=1.18.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+printdetetion = "printdetetion:main"
+
+[build-system]
+requires = ["uv_build>=0.12.2,<0.13.0"]
+build-backend = "uv_build"
