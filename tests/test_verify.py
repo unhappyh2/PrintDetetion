@@ -38,7 +38,7 @@ def test_box_to_original_clamps():
     # 推理框略超 letterbox 有效区 → clamp 到 [0, W-1]
     x1, y1, x2, y2 = box_to_original((-5.0, -5.0, 700.0, 700.0), r, px, py, 1000, 1000)
     assert x1 == 0.0 and y1 == 0.0
-    assert x2 <= 999.0 and y2 <= 999.0
+    assert x2 == 999.0 and y2 == 999.0
 
 
 def test_iou_disjoint_and_identical():
@@ -55,3 +55,17 @@ def test_nms_single_class_suppresses_overlap():
 
 def test_nms_single_class_empty():
     assert nms_single_class([], [], iou_thresh=0.5) == []
+
+
+def test_letterbox_bankers_rounding_tie_pinned():
+    # 258 * (640/2560) = 64.5 精确命中 x.5 → Python 银行家舍入取偶数 64 (C++ std::round 会取 65, pad 差 1px 放大 1/r=4px)
+    r, nw, nh, px, py = letterbox_params(2560, 258, 640)
+    assert nh == 64  # 偶数, 区别于 half-away/half-up
+    assert py == 288
+
+
+def test_letterbox_extreme_ratio_tie():
+    # 16384x64 → S=640: 64*(640/16384)=2.5 → 取偶 2 (C++ std::round 得 3, ~25px 原图误差)
+    r, nw, nh, px, py = letterbox_params(16384, 64, 640)
+    assert nh == 2
+    assert py == 319
