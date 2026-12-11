@@ -45,16 +45,18 @@ def _binarize(gray: np.ndarray, params: dict) -> np.ndarray:
     return cv.morphologyEx(binary, cv.MORPH_CLOSE, kernel, iterations=int(params["morph"]["iterations"]))
 
 
-def find_product_bounding_box(gray: np.ndarray, params: dict) -> tuple[int, int, int, int] | None:
-    """返回轴对齐框 (x, y, w, h) 或 None (无有效轮廓 / 尺寸过滤淘汰)。
+def _detect(gray: np.ndarray, params: dict) -> tuple[tuple[int, int, int, int] | None, str | None, str]:
+    """跑完整检测链, 返回 (box, reason_code, detail)。
 
-    尺寸门禁: 面积占全图比例 ∈ [min_area_ratio, max_area_ratio] 且
-    宽高均 >= min_side_px。
+    box 非 None 时 reason_code 为 None; box 为 None 时 reason_code 必有值:
+    NO_CONTOUR / AREA_TOO_SMALL / AREA_TOO_LARGE / SIDE_TOO_SMALL。
     """
+    if gray.dtype != np.uint8:
+        raise ValueError(f"输入必须是 uint8 灰度图, 实际 dtype={gray.dtype}")
     binary = _binarize(gray, params)
     contours, _ = cv.findContours(binary, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
     if not contours:
-        return None
+        return None, "NO_CONTOUR", ""
     biggest = max(contours, key=cv.contourArea)
     area = cv.contourArea(biggest)
     img_area = gray.shape[0] * gray.shape[1]
@@ -62,9 +64,23 @@ def find_product_bounding_box(gray: np.ndarray, params: dict) -> tuple[int, int,
     f = params["size_filter"]
     x, y, w, h = cv.boundingRect(biggest)
     if ratio < f["min_area_ratio"]:
-        return None
+        return None, "AREA_TOO_SMALL", f"area_ratio={ratio:.4f}"
     if ratio > f["max_area_ratio"]:
-        return None
+        return None, "AREA_TOO_LARGE", f"area_ratio={ratio:.4f}"
     if w < f["min_side_px"] or h < f["min_side_px"]:
-        return None
-    return x, y, w, h
+        return None, "SIDE_TOO_SMALL", f"w={w},h={h}"
+    return (x, y, w, h), None, ""
+
+
+def find_product_bounding_box(gray: np.ndarray, params: dict) -> tuple[int, int, int, int] | None:
+    """返回轴对齐框 (x, y, w, h) 或 None (无有效轮廓 / 尺寸过滤淘汰)。
+
+    原因码经 _detect 可得; 注意: 均匀图 (如空传送带) Otsu 退化为阈值 0,
+    全图变前景, 淘汰原因是 AREA_TOO_LARGE 而非 NO_CONTOUR。
+    本模块与阶段二 C++ 兜底同源, C++ 端注意复刻此退化行为。
+
+    另注: 无宽高比门禁 (冻结的 C++ RoiDetectConfig.max_aspect_ratio=10
+    在此阶段不对等) — 预标注由人工快筛兜底, 阶段二再对齐。
+    """
+    box, _, _ = _detect(gray, params)
+    return box

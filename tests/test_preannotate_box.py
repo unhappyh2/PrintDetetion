@@ -1,5 +1,4 @@
 import numpy as np
-import pytest
 
 from printdetetion.preannotate import find_product_bounding_box, PREANNOTATE_DEFAULTS
 
@@ -50,3 +49,20 @@ def test_oversized_blob_rejected():
     # 面积占比 > max_area_ratio 0.95 → 拒绝
     img = _synthetic_image(h=100, w=100, rect=(0, 0, 100, 100))
     assert find_product_bounding_box(img, PREANNOTATE_DEFAULTS) is None
+
+
+def test_largest_contour_wins_with_multiple_blobs():
+    img = _synthetic_image(rect=(60, 80, 300, 200))
+    img[400:440, 500:560] = 220  # 第二个小亮块
+    box = find_product_bounding_box(img, PREANNOTATE_DEFAULTS)
+    assert box is not None
+    bx, by, bw, bh = box
+    assert abs(bx - 60) <= 2 and abs(by - 80) <= 2
+    assert abs(bw - 300) <= 4 and abs(bh - 200) <= 4
+
+
+def test_defaults_match_configs_preannotate_json():
+    import json
+    from pathlib import Path
+    cfg = json.loads(Path("configs/preannotate.json").read_text())
+    assert PREANNOTATE_DEFAULTS == cfg
