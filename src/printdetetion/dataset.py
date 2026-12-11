@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-MIN_VAL_SAMPLES = 2  # 训练样本下限 assert (spec §3.3)
+MIN_VAL_SAMPLES = 2  # val 集最小样本数 (训练验证需双方都有数据)
 
 
 def split_files(names: list[str], val_ratio: float = 0.1) -> tuple[list[str], list[str]]:
@@ -32,14 +32,25 @@ def make_split(images_dir: Path, labels_dir: Path, dataset_root: Path, yaml_path
     """复制图与标注到 dataset_root/{images,labels}/{train,val}, 生成 yaml。
 
     只有 label 存在的样本参与划分 (预标注淘汰图不进数据集)。
+    注: copy2 复制全部标注样本, 16K 大图约占 256MB/张 — 留足磁盘。
     """
     images_dir, labels_dir = Path(images_dir), Path(labels_dir)
     if not images_dir.is_dir():
         raise FileNotFoundError(f"图像目录不存在: {images_dir}")
+    if not labels_dir.is_dir():
+        raise FileNotFoundError(f"标注目录不存在: {labels_dir}")
+
+    dataset_root = Path(dataset_root)
+    if dataset_root.exists():
+        leftovers = sorted(p.name for p in dataset_root.rglob("*") if p.is_file())
+        if leftovers:
+            raise FileExistsError(
+                f"dataset_root 已有历史数据, 重跑会残留孤儿样本 (清理或换目录): {dataset_root}, "
+                f"例如: {', '.join(leftovers[:3])}")
 
     exts = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
-    stems = sorted(p.stem for p in images_dir.iterdir() if p.suffix.lower() in exts
-                   and (labels_dir / f"{p.stem}.txt").is_file())
+    stems = sorted({p.stem for p in images_dir.iterdir() if p.suffix.lower() in exts
+                   and (labels_dir / f"{p.stem}.txt").is_file()})
     if not stems:
         raise ValueError(f"无 (有标注的) 图像: {images_dir}")
 
@@ -52,11 +63,13 @@ def make_split(images_dir: Path, labels_dir: Path, dataset_root: Path, yaml_path
     if len(val_stems) < MIN_VAL_SAMPLES:
         raise ValueError(f"val 样本不足: {len(val_stems)} < {MIN_VAL_SAMPLES}, 总样本 {len(stems)}")
 
-    dataset_root = Path(dataset_root)
     for sub in ("images/train", "images/val", "labels/train", "labels/val"):
         (dataset_root / sub).mkdir(parents=True, exist_ok=True)
 
-    all_map = {p.stem: p for p in images_dir.iterdir() if p.suffix.lower() in exts}
+    all_map = {}
+    for p in sorted(images_dir.iterdir()):
+        if p.suffix.lower() in exts:
+            all_map[p.stem] = p
     for stems, sub in ((train_stems, "train"), (val_stems, "val")):
         for s in stems:
             shutil.copy2(all_map[s], dataset_root / "images" / sub / all_map[s].name)

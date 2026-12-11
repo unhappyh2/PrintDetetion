@@ -19,8 +19,10 @@ def test_split_files_is_stable_and_partitioned():
 
 def test_split_files_respects_ratio():
     names = [f"x{i}.jpg" for i in range(100)]
-    train, val = split_files(names, val_ratio=0.2)
-    assert 10 <= len(val) <= 40
+    _, val_10 = split_files(names)
+    _, val_20 = split_files(names, val_ratio=0.2)
+    assert len(val_20) > len(val_10)
+    assert 10 <= len(val_20) <= 40
 
 
 def test_build_dataset_yaml_content(tmp_path):
@@ -39,6 +41,7 @@ def test_make_split_copies_files_and_writes_yaml(tmp_path):
     for n in ("p1", "p2", "p3", "p4"):
         (src_images / f"{n}.jpg").write_bytes(b"x")
         (src_labels / f"{n}.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+    (src_images / "nolabel.jpg").write_bytes(b"x")
 
     root = tmp_path / "ds"
     yaml_path = tmp_path / "dataset.yaml"
@@ -48,6 +51,9 @@ def test_make_split_copies_files_and_writes_yaml(tmp_path):
         assert (root / sub).is_dir()
     cfg = yaml.safe_load(yaml_path.read_text())
     assert cfg["nc"] == 1
+    all_copied = {p.name for sub in ("images/train", "images/val")
+                  for p in (root / sub).glob("*.jpg")}
+    assert "nolabel.jpg" not in all_copied
 
 
 def test_make_split_val_too_few_raises(tmp_path):
@@ -57,5 +63,45 @@ def test_make_split_val_too_few_raises(tmp_path):
     src_labels.mkdir()
     (src_images / "only.jpg").write_bytes(b"x")
     (src_labels / "only.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+    with pytest.raises(ValueError, match="val"):
+        make_split(src_images, src_labels, tmp_path / "ds", tmp_path / "y.yaml")
+
+
+def test_make_split_fails_fast_on_populated_dataset_root(tmp_path):
+    src_images, src_labels, root = tmp_path / "i", tmp_path / "l", tmp_path / "ds"
+    src_images.mkdir(); src_labels.mkdir()
+    (src_images / "a.jpg").write_bytes(b"x"); (src_labels / "a.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+    (root / "images" / "train").mkdir(parents=True)
+    (root / "images" / "train" / "orphan.jpg").write_bytes(b"x")
+    with pytest.raises(FileExistsError, match="orphan"):
+        make_split(src_images, src_labels, root, tmp_path / "y.yaml")
+
+
+def test_make_split_missing_labels_dir_raises(tmp_path):
+    src_images = tmp_path / "i"
+    src_images.mkdir()
+    (src_images / "a.jpg").write_bytes(b"x")
+    with pytest.raises(FileNotFoundError, match="标注目录不存在"):
+        make_split(src_images, tmp_path / "typo_labels", tmp_path / "ds", tmp_path / "y.yaml")
+
+
+def test_promotion_pinned_deterministic_and_exact(tmp_path):
+    # p1 桶 0.052 (val), p2-p4 桶 0.317/0.791/0.885 (train) → need=1, 提升 train 末尾 p4
+    src_images, src_labels = tmp_path / "i", tmp_path / "l"
+    src_images.mkdir(); src_labels.mkdir()
+    for n in ("p1", "p2", "p3", "p4"):
+        (src_images / f"{n}.jpg").write_bytes(b"x"); (src_labels / f"{n}.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+    cfg = make_split(src_images, src_labels, tmp_path / "ds", tmp_path / "y.yaml")
+    val_files = {p.name for p in (tmp_path / "ds" / "images" / "val").glob("*.jpg")}
+    assert val_files == {"p1.jpg", "p4.jpg"}  # 提升 train 排序末尾, 确定性
+    train_files = {p.name for p in (tmp_path / "ds" / "images" / "train").glob("*.jpg")}
+    assert train_files == {"p2.jpg", "p3.jpg"}
+
+
+def test_promotion_unreachable_floor_raises(tmp_path):
+    src_images, src_labels = tmp_path / "i", tmp_path / "l"
+    src_images.mkdir(); src_labels.mkdir()
+    for n in ("p1", "p2"):
+        (src_images / f"{n}.jpg").write_bytes(b"x"); (src_labels / f"{n}.txt").write_text("0 0.5 0.5 0.2 0.2\n")
     with pytest.raises(ValueError, match="val"):
         make_split(src_images, src_labels, tmp_path / "ds", tmp_path / "y.yaml")
