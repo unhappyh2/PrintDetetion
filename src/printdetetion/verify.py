@@ -75,7 +75,7 @@ def nms_single_class(boxes: list[tuple[float, float, float, float]], scores: lis
     """贪心 NMS, 返回保留索引 (按分数降序)。
 
     C++ 复刻: sorted 为稳定排序 → C++ 用 std::stable_sort 或 (score desc, index asc) 比较器,
-    勿用 std::sort (不稳定); 抑制条件为 iou > thresh (恰好等于阈值时保留)。
+    勿用 std::sort (不稳定); 抑制条件为 iou >= thresh (恰好等于阈值时抑制, 与 ultralytics 一致)。
     """
     order = sorted(range(len(scores)), key=lambda i: -scores[i])
     keep = []
@@ -90,11 +90,16 @@ def _preprocess(img: np.ndarray, target: int, fill: int) -> tuple[np.ndarray, tu
     """原图 → (1,3,S,S) float32 归一化张量 + letterbox 参数。
 
     灰度单通道 → BGR 三通道 (C++ 端复刻: GRAY2BGR 等价复制通道)。
+    契约: 先复制三通道再缩放 (replicate-then-resize), 勿先缩后复制 — 与训练管线一致。
     """
-    if img.ndim == 2:
+    if img.ndim == 2 or (img.ndim == 3 and img.shape[2] == 1):
         img = cv.cvtColor(img, cv.COLOR_GRAY2BGR)
-    elif img.shape[2] == 1:
-        img = cv.cvtColor(img, cv.COLOR_GRAY2BGR)
+    elif img.ndim == 3 and img.shape[2] == 4:
+        img = cv.cvtColor(img, cv.COLOR_BGRA2BGR)
+    elif img.ndim == 3 and img.shape[2] == 3:
+        pass
+    else:
+        raise ValueError(f"不支持的图像形状: {img.shape}")
     h, w = img.shape[:2]
     r, new_w, new_h, pad_x, pad_y = letterbox_params(w, h, target)
     resized = cv.resize(img, (new_w, new_h), interpolation=cv.INTER_LINEAR)
@@ -107,7 +112,8 @@ def _preprocess(img: np.ndarray, target: int, fill: int) -> tuple[np.ndarray, tu
 def _postprocess(raw: np.ndarray, conf_thresh: float, nms_iou: float) -> tuple | None:
     """(1, 5, N) xywh+conf → 最高分框 (xyxy, conf) 或 None。
 
-    C++ 复刻注意: 此处仅取最高分保留框; NMS 语义见 nms_single_class。
+    C++ 复刻注意: 此处仅取最高分保留框; NMS 语义见 nms_single_class;
+    conf 过滤为 >= conf_thresh (含等号, C++ 复刻一致)。
     """
     arr = raw[0]  # (5, N)
     xs, ys, ws, hs, confs = arr[0], arr[1], arr[2], arr[3], arr[4]
@@ -125,7 +131,10 @@ def _postprocess(raw: np.ndarray, conf_thresh: float, nms_iou: float) -> tuple |
 
 
 def run_verify(onnx_path: str, images_dir: Path, out_json: Path, cfg: dict) -> dict:
-    """批量推理 + 反算 → boxes.json。每条: {filename, box:[x1,y1,x2,y2]|null, conf|None}。
+    """批量推理 + 反算 → boxes.json。输出 {meta, results} 两级结构:
+
+    meta: {onnx, imgsz, conf, nms_iou, letterbox_fill} — 溯源防陈旧基准误比对;
+    results 每条: {filename, box:[x1,y1,x2,y2]|null, conf|None}。
 
     输出为阶段二 C++ 端对齐基准 (同图同框, 坐标差 < 1px)。
     """
@@ -164,10 +173,19 @@ def run_verify(onnx_path: str, images_dir: Path, out_json: Path, cfg: dict) -> d
 
     out_json = Path(out_json)
     out_json.parent.mkdir(parents=True, exist_ok=True)
-    out_json.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+    meta = {
+        "onnx": str(onnx_path),
+        "imgsz": target,
+        "conf": conf,
+        "nms_iou": nms_iou,
+        "letterbox_fill": fill,
+    }
+    payload = {"meta": meta, "results": results}
+    out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     stats = {
         "total": len(files),
         "detected": sum(1 for x in results if x["box"] is not None),
+        "failed": sum(1 for x in results if x["box"] is None),
         "mean_ms": round(float(np.mean(t_all)), 2) if t_all else 0.0,
         "max_ms": round(float(np.max(t_all)), 2) if t_all else 0.0,
     }
