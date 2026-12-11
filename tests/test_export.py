@@ -27,3 +27,11 @@ def test_run_export_calls_ultralytics(monkeypatch):
     assert out == "out.onnx"
     assert calls["model"] == "best.pt"
     assert calls["export"]["dynamic"] is False
+    assert calls["export"]["format"] == "onnx"
+
+
+def test_build_export_args_opset_default_is_production_branch():
+    # configs/verify.json 不含 opset 键 → 生产恒走该默认分支 (TensorRT 兼容契约)
+    args = build_export_args({"imgsz": 640})
+    assert args["opset"] == 12
+    assert args["format"] == "onnx"
