@@ -1,0 +1,25 @@
+model: nvidia/mit-b2
+size: 2048
+fill: 114
+device: auto
+seed: 42
+epochs: 100
+patience: 20
+batch: 1
+accumulate: 4
+encoder_lr: 0.00001
+decoder_lr: 0.0001
+weight_decay: 0.01
+amp: true
+gate:
+  threshold: 0.5
+  min_confidence: 0.75
+  min_area: 0.40
+  max_area: 1.0
+  min_aspect: 0.2
+  max_aspect: 5.0
+  min_rectangularity: 0.90
+  conflict_ratio: 0.15
+  min_contrast: 20
+  inset_px: 30
+  max_loss_px: 50

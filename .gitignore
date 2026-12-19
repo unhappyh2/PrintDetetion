@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 .venv/
+.venv-segformer/
 .pytest_cache/
 
 # Data & model artifacts (大文件不进 git)
@@ -14,9 +15,11 @@ outputs/*
 
 # ultralytics 产物
 runs/
+/yolo*.pt
 
 # 生成物: 含机器绝对路径, 勿提交
 configs/dataset.yaml
+configs/yolo/dataset.yaml
 
 # macOS
 .DS_Store

@@ -1,0 +1,9 @@
+model: models/yolo/pretrained/yolov8s.pt
+imgsz: 2048  # 须与 configs/yolo/verify.json 的 imgsz 保持一致 (训练=导出=验证)
+epochs: 500
+batch: 4
+patience: 50
+mosaic: 0.0  # 关闭拼接增强: 本数据集单一大目标, mosaic 拼出的切碎样本弊大于利
+device: auto
+project: models/yolo
+name: train

@@ -1,0 +1,7 @@
+# Add to a Python 3.12 environment with the platform-specific PyTorch already installed.
+transformers==4.57.6
+numpy>=1.26
+opencv-python>=4.10
+PyYAML>=6
+onnx>=1.16
+onnxruntime>=1.18

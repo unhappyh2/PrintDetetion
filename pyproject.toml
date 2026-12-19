@@ -1,7 +1,7 @@
 [project]
 name = "printdetetion"
 version = "0.1.0"
-description = "8K/16K 线扫印刷检测 CNN 粗定位 (阶段一: Python 训练与验证框架)"
+description = "8K/16K 线扫印刷品定位 · YOLO 与 SegFormer"
 readme = "README.md"
 authors = [
     { name = "unhappyh2", email = "qiuguanhua37@gmail.com" }
@@ -13,8 +13,14 @@ dependencies = [
     "numpy>=1.26.0",
     "pyyaml>=6.0",
     "onnxruntime>=1.18.0",
-    "onnx>=1.12",
+    "onnx>=1.16",
+    "transformers==4.57.6",
     "onnxslim>=0.1.0",
+    "torch==2.11.0+cu128; sys_platform != 'darwin'",
+    "torch==2.11.0; sys_platform == 'darwin'",
+    "torchvision==0.26.0+cu128; sys_platform != 'darwin'",
+    "torchvision==0.26.0; sys_platform == 'darwin'",
+    "torchaudio==2.11.0+cu128; sys_platform != 'darwin'",
 ]
 
 [dependency-groups]
@@ -23,8 +29,32 @@ dev = [
 ]
 
 [project.scripts]
-printdetetion = "printdetetion:main"
+printdetetion = "yolo.cli:main"
+print-segformer = "segformer.cli:main"
+
+[tool.uv.build-backend]
+module-name = ["yolo", "segformer"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
 
 [build-system]
 requires = ["uv_build>=0.12.2,<0.13.0"]
 build-backend = "uv_build"
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://mirrors.aliyun.com/pytorch-wheels/cu128/"
+format = "flat"
+explicit = true
+
+[[tool.uv.index]]
+name = "aliyun"
+url = "https://mirrors.aliyun.com/pypi/simple/"
+default = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128", marker = "sys_platform != 'darwin'" }
+torchvision = { index = "pytorch-cu128", marker = "sys_platform != 'darwin'" }
+torchaudio = { index = "pytorch-cu128", marker = "sys_platform != 'darwin'" }

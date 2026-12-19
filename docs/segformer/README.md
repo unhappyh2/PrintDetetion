@@ -1,0 +1,99 @@
+# SegFormer 单品分割 · Windows 运行指南
+
+可单独解压 SegFormer 包或使用完整项目。独立包只需本方案的源码和依赖，测试时请设置 PYTHONPATH=src。所有命令均在项目根目录用 PowerShell 执行。只调用 `train` 才会更新模型参数。新模块不改动 Qt 或原 YOLO 命令。
+
+## 1. 准备环境
+
+**完整项目**（根目录有新版 pyproject.toml 和 uv.lock）。Mac 与 Windows 都在根目录执行以下命令，锁文件已包含 Transformers、PyTorch 和 YOLO 依赖。
+
+```bash
+uv sync --locked
+uv run --locked print-segformer --help
+uv run --locked pytest -q tests/segformer
+```
+
+Windows 服务器请使用已有的 Python 3.12 x64 与新版 uv。普通包和 CUDA 12.8 安装包都已锁定到阿里云镜像。torch 包约 2.75 GB，下载较慢时可先在 PowerShell 设置 `$env:UV_HTTP_TIMEOUT="600"`。若服务器已有项目外的工具，请用 `uv sync --locked --inexact` 保留这些工具。
+
+在 Windows 服务器验证 PyTorch。脚本默认检查第一张可见 CUDA 卡，打印显卡名称、总显存、计算能力及 cuDNN 版本，执行矩阵乘法、卷积和反向传播，再核对数值。不会训练网络或下载权重。
+
+```powershell
+uv run --locked python scripts/check_gpu.py
+```
+
+确认输出设备为 RTX 5070，末行有 `[PASS]` 且 `$LASTEXITCODE` 为 0。失败时不会回退到 CPU。多卡可追加 `--device cuda:1`，Mac 追加 `--device mps`。独立包使用 `.\.venv\Scripts\python.exe scripts/check_gpu.py`。
+
+**仅有独立分割增量包**时，使用已有的 Python 3.12 + PyTorch 环境，执行 `uv pip install --default-index https://mirrors.aliyun.com/pypi/simple/ --python .\.venv\Scripts\python.exe -r requirements/segformer.txt`。完整项目跳过这一步。
+
+后续 Windows 示例使用项目虚拟环境。完整项目也可将 `& $py scripts/segformer/run.py` 替换为 `uv run --locked print-segformer`。
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+```
+
+## 2. 转换 YOLO 多边形
+
+使用人工轮廓标注，类别 0，每行是类别和至少三对归一化坐标。同图多行取并集。空传送带需要同名空 txt。缺文件、检测框、超界点或零面积轮廓会报错。仅接受 8-bit 图，彩色图转灰度。原图和标签目录各自平铺，不递归。
+
+沿用现有的训练集和验证集，无须测试集或 data.yaml。示例目录如下，图片与标注分目录存放。
+
+```text
+datasets/segformer/
+├── images/
+│   ├── train/   001.png, ...
+│   └── val/     201.png, ...
+└── labels/
+    ├── train/   001.txt, ...
+    └── val/     201.txt, ...
+```
+
+在项目根目录运行下列命令。原图在其他位置时，只改 $root。程序不会重新划分或改写原图和标签。
+
+```powershell
+$root = "datasets/segformer"
+$cache = "datasets/segformer/cache"
+& $py scripts/segformer/run.py prepare --root $root --out $cache
+```
+
+省略 `--out` 会写入数据根目录的 cache 子目录。已有缓存不会被覆盖，重跑请换新路径。两组均通过检查后才生成最终目录。
+
+- `summary.json` 记录两个集合的图片数和空标签数。若全部图片都有产品，empty 应为 0。
+- `train/previews/` 和 `val/previews/` 是去掉补边的预览，绿色表示产品，红色 EMPTY 表示空标签。检查大面积深色印刷是否都在绿色内、固定夹是否在绿色外。标注保留真实边缘，内缩只在推理时执行。
+- 每组 `index.json` 记录文件名、原图尺寸和前景占比。训练缓存 `images/` 和 `masks/` 已同步缩放，0 为背景，1 为产品，255 为忽略补边。
+- 缺标注、孤立标签、两组同名、跨组完全相同的灰度像素或混用检测框会导致准备失败。检查不识别相似连拍，请另行核对采集批次。
+
+单组模式仍可用 `prepare --images 目录 --labels 目录 --out 新目录`，仅转换一组，不检查跨组重复。
+
+## 3. Windows 训练入口
+
+```powershell
+& $py scripts/segformer/run.py train --data $cache --out models/segformer/b2-01
+```
+
+默认读取 configs/segformer/segmentation.yaml。四个子命令均支持 --config 指定另一份配置。uv 仅负责安装 Python 依赖。预训练权重另行提供。仅允许镜像的服务器请从可用镜像取得 nvidia/mit-b2 的完整模型目录（含 config.json 和权重），将 model 改为本地路径，例如 `D:/PrintDetetion/models/segformer/mit-b2`。训练前设置 `$env:HF_HUB_OFFLINE="1"`，避免回连官方模型站。仅加载编码器，二分类解码头随机初始化。部署前核对所用权重和代码的授权条款。
+
+默认 2048、batch 1、累积 4、CUDA AMP、交叉熵加前景 Dice，最多 100 轮、早停 20 轮。CUDA 显存峰值尚未实测。若显存不足，尝试将 size 改为 1536 或 1024，重新准备两组缓存并换输出目录。切换 B3 可修改 model 为 nvidia/mit-b3。
+
+history.jsonl 记录每轮损失和验证集平均前景 IoU。best 和 last 是可加载的模型目录，不含优化器状态。best 按网络原始验证 IoU 选择，背景泄漏须另做原图验收。
+
+## 4. 原图验收
+
+```powershell
+& $py scripts/segformer/run.py infer --weights models/segformer/b2-01/best --images "$root\images\val" --labels "$root\labels\val" --out outputs/segformer/b2-val
+```
+
+无标签推理省略 --labels。每张图输出原始大小的 0/255 PNG、绿色 ROI 缩略图和 report.json 中的一条记录。坐标 roi 为左、上、右、下，右和下为不包含的终点。失败时 roi 为空，输出全黑，调用方必须先检查 success。
+
+- success 表示通过算法门限。passed 需要标注，要求背景误入像素 fp 为零，四边相对标注外接框的内缩量均在 0 至 50 原图像素之间。空传送带无框才合格。两者含义不同。
+- inward_px 依次为左、上、右、下，正值向内，负值向外。fn 包含主动内缩损失。排查优先看 leaking_images、fp、inward_px、coverage 和所有回退样本。
+- 面积占比默认下限 0.40，按已知大幅面样本初设，遇到小产品需复核。列和行多数支持拟合轴对齐矩形，可抑制窄夹具凸起。旋转、宽夹具和深色图案可能导致偏差。触发回退会按亮产品、暗背景尝试 Otsu，无法确认则拒绝。confidence 是网络候选的平均概率，不能当作回退置信度。
+- 默认 inset_px 为 30，控制在原图上每边主动内缩的像素数。它不保证零泄漏。调节该值后可直接重跑 infer，无需重训。建议在验证集试 20、30、40、50，优先选无泄漏且拒绝率低、覆盖率高的设置，最后在留出集验收。
+- 耗时包含预处理、模型调用及后处理，不含模型加载、原图读写、标签评估和文件编码。ONNX 模式使用 CPU 对照，不能代表 TensorRT 性能。
+
+## 5. 导出和对照
+
+```powershell
+& $py scripts/segformer/run.py export --weights models/segformer/b2-01/best --out models/segformer/b2-01/best.onnx
+& $py scripts/segformer/run.py infer --weights models/segformer/b2-01/best.onnx --images "$root\images\val" --labels "$root\labels\val" --out outputs/segformer/b2-ort
+```
+
+输入 image 为固定 [1,3,S,S] float32。灰度图先等比线性缩放，居中补 114，复制三通道并除以 255。ImageNet 标准化在模型内部。输出 logits 为 [1,2,S,S]，背景在前，产品在后。去补边、阈值化、矩形拟合、回退和原图内缩在图外执行。保持 size 和 fill 与训练一致。C++ 的 cpp/include/segformer/geometry.h 只实现去补边后的坐标反算，尚不包含 TensorRT 引擎或完整后处理。

@@ -1,0 +1,6 @@
+{
+  "imgsz": 2048,  "_note": "须与 configs/yolo/train.yaml 的 imgsz 保持一致",
+  "conf": 0.25,
+  "letterbox_fill": 114,
+  "nms_iou": 0.5
+}

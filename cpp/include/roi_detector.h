@@ -7,7 +7,7 @@
 // 本文件只定义纯数据结构。
 //
 // 训推一致性红线 (agent.md 3.3, <1px): Letterbox 公式与 Python 基准
-// src/printdetetion/verify.py 的 letterbox_params/box_to_original 逐位对齐 —
+// src/yolo/verify.py 的 letterbox_params/box_to_original 逐位对齐 —
 // 详见其 docstring (银行家舍入 std::nearbyint、double 全程、除以 r 勿乘 1/r、
 // NMS std::stable_sort 且 iou >= thresh 抑制、conf 过滤含等号)。
 
