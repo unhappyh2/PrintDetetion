@@ -7,15 +7,15 @@ C++ 推理部分由软件项目实现, 本项目交付模型与对齐契约。
 
 ## 1. 环境
 
-完整项目在 macOS 和 Windows 上使用同一份锁文件。请从项目根目录执行以下命令。
+在 **Windows 命令提示符（CMD）** 中执行，每条命令占一行。请将第一行的项目目录改为服务器实际路径。后续示例使用 uv 运行项目命令，无需手动激活环境。
 
-```bash
+```cmd
+cd /d "D:\PrintDetetion"
+set "UV_HTTP_TIMEOUT=600"
 uv sync --locked
 uv run --locked printdetetion --help
-uv run --locked pytest tests/yolo
+uv run --locked pytest tests\yolo
 ```
-
-后续示例的 `python scripts/yolo/run.py` 可直接替换为 `uv run --locked printdetetion`，无需激活虚拟环境。
 
 ---
 
@@ -47,7 +47,7 @@ datasets/
 
 - 同名不同扩展 (`a.jpg` + `a.png`) 会被 skip (STEM_COLLISION)
 - 文件名仅作为稳定性 hash 输入, 中文/空格可用
-- 16K 超长条带 (接近 1 gigapixel): 设 `OPENCV_IO_MAX_IMAGE_PIXELS=1099511627776`
+- 16K 超长条带 (接近 1 gigapixel): 读图前执行 `set "OPENCV_IO_MAX_IMAGE_PIXELS=1099511627776"`
 
 ---
 
@@ -57,13 +57,8 @@ datasets/
 
 #### 路线 A: 半自动 (默认, 深色背景+亮产品场景)
 
-```bash
-python scripts/yolo/run.py preannotate \
-    --images datasets/raw \
-    --labels datasets/labels \
-    --thumbs outputs/yolo/preannot \
-    --skip outputs/yolo/preannot/_skip_report.json \
-    --config configs/yolo/preannotate.json
+```cmd
+uv run --locked printdetetion preannotate --images "datasets\raw" --labels "datasets\labels" --thumbs "outputs\yolo\preannot" --skip "outputs\yolo\preannot\_skip_report.json" --config "configs\yolo\preannotate.json"
 ```
 
 产出:
@@ -73,9 +68,8 @@ python scripts/yolo/run.py preannotate \
 
 之后人工快筛 (10–20 分钟): 翻 `outputs/yolo/preannot/` 缩略图, 框准的不动; 坏框的用 labelimg 修:
 
-```bash
-uv run pip install labelimg      # 一次性
-labelimg datasets/raw configs/yolo/classes.txt
+```cmd
+uv run --locked --with labelimg labelImg "datasets\raw" "configs\yolo\classes.txt"
 ```
 
 labelimg 里先点左侧 `Change Save Dir` 选 `datasets/labels` (不设默认存进图像目录), 再把 `PascalVOC` 按钮点成 `YOLO`, 直接编辑 `datasets/labels/` 的 txt。
@@ -86,11 +80,9 @@ labelimg 里先点左侧 `Change Save Dir` 选 `datasets/labels` (不设默认�
 
 #### 路线 B: 纯人工 (labelimg, 简单直接)
 
-```bash
-uv run pip install labelimg
-mkdir -p datasets/labels
-uv run labelimg datasets/raw configs/yolo/classes.txt
-# labelimg 只有 [图像目录] [类别文件] 两个位置参数, 保存目录在 GUI 里设
+```cmd
+if not exist "datasets\labels" mkdir "datasets\labels"
+uv run --locked --with labelimg labelImg "datasets\raw" "configs\yolo\classes.txt"
 ```
 
 GUI 四个关键动作:
@@ -105,32 +97,27 @@ labelimg 起不来 (Mac Qt 兼容) → 换 X-AnyLabeling (GitHub `CVHub520/X-Any
 
 labelimg 滚轮/画框崩溃报 `unexpected type 'float'` (PyQt5 ≥5.15.4 不再隐式 float→int, labelImg 已停更) → 需给 site-packages 里 5 处调用包 `int()`: `labelImg/labelImg.py` 的 `scroll_request`/`set_zoom`/滚轮缩放两处 `setValue`, `libs/canvas.py` 的 `drawRect`+两处 `drawLine`, `libs/shape.py` 的 `drawText`。重装 labelimg 会还原成坏版本, 重打即可。
 
-标注完成检查:
+标注完成后，以下两行依次统计图片数和标签数。若数量不一致，请核对缺标或多余的文件。
 
-```bash
-ls datasets/raw | grep -ciE 'jpg|png'   # 图数
-ls datasets/labels/*.txt | wc -l        # 标注数, 应相等 (少几张也行, 缺标注的图不进训练)
+```cmd
+dir /b /a-d "datasets\raw" | findstr /i /e /l ".jpg .jpeg .png .bmp .tif .tiff" | find /v /c ""
+dir /b /a-d "datasets\labels\*.txt" | find /v /c ""
 ```
 
 ### Step 2 — 划分
 
-```bash
-python scripts/yolo/run.py split \
-    --images datasets/raw \
-    --labels datasets/labels \
-    --dataset-root datasets/split \
-    --yaml configs/yolo/dataset.yaml \
-    --val-ratio 0.1
+```cmd
+uv run --locked printdetetion split --images "datasets\raw" --labels "datasets\labels" --dataset-root "datasets\split" --yaml "configs\yolo\dataset.yaml" --val-ratio 0.1
 ```
 
 - md5 稳定分桶 (同输入永远同划分), val 不足自动从 train 尾部确定性补足 (下限 2)
 - `dataset_root` 非空会报错拒跑 (防残留孤儿样本)
 - 生成 `configs/yolo/dataset.yaml` (含机器绝对路径, 已 gitignore, **勿提交**)
 
-### Step 3 — 训练 (5070; Mac 可 `epochs: 1` 小跑验证流程)
+### Step 3 — 训练（RTX 5070）
 
-```bash
-python scripts/yolo/run.py train --config configs/yolo/train.yaml --data configs/yolo/dataset.yaml
+```cmd
+uv run --locked printdetetion train --config "configs\yolo\train.yaml" --data "configs\yolo\dataset.yaml"
 ```
 
 - 设备自适应 `cuda > mps > cpu`, 打印实际所选设备
@@ -138,10 +125,8 @@ python scripts/yolo/run.py train --config configs/yolo/train.yaml --data configs
 
 ### Step 4 — 导出 ONNX
 
-```bash
-python scripts/yolo/run.py export \
-    --weights models/yolo/train/weights/best.pt \
-    --config configs/yolo/verify.json
+```cmd
+uv run --locked printdetetion export --weights "models\yolo\train\weights\best.pt" --config "configs\yolo\verify.json"
 ```
 
 - 静态输入 2048×2048, `dynamic=False`, `half=False` (FP16 留给 TensorRT)
@@ -149,12 +134,8 @@ python scripts/yolo/run.py export \
 
 ### Step 5 — 推理测试 (测试集)
 
-```bash
-python scripts/yolo/run.py verify \
-    --onnx models/yolo/train/weights/best.onnx \
-    --images datasets/test \
-    --out outputs/yolo/verify/boxes.json \
-    --config configs/yolo/verify.json
+```cmd
+uv run --locked printdetetion verify --onnx "models\yolo\train\weights\best.onnx" --images "datasets\test" --out "outputs\yolo\verify\boxes.json" --config "configs\yolo\verify.json"
 ```
 
 `boxes.json` 结构:
@@ -207,9 +188,10 @@ python scripts/yolo/run.py verify \
 
 ## 6. 软件项目对接 (C++ 侧, 本 repo 不实现)
 
-```bash
-# 5070 上生成 TensorRT engine:
-trtexec --onnx=models/yolo/train/weights/best.onnx --saveEngine=models/yolo/best_fp16.engine --fp16
+在已配置 TensorRT 的服务器上执行。
+
+```cmd
+trtexec --onnx="models\yolo\train\weights\best.onnx" --saveEngine="models\yolo\best_fp16.engine" --fp16
 ```
 
 对接材料:

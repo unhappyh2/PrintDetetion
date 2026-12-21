@@ -5,7 +5,7 @@ device: auto
 seed: 42
 epochs: 100
 patience: 20
-batch: 1
+batch: 8
 accumulate: 4
 encoder_lr: 0.00001
 decoder_lr: 0.0001

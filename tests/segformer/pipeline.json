@@ -1,0 +1,9 @@
+{
+  "size": 64, "fill": 114,
+  "gate": {
+    "threshold": 0.5, "min_confidence": 0.75,
+    "min_area": 0.4, "max_area": 1.0, "min_aspect": 0.2, "max_aspect": 5.0,
+    "min_rectangularity": 0.9, "conflict_ratio": 0.15,
+    "min_contrast": 20, "inset_px": 2, "max_loss_px": 50
+  }
+}

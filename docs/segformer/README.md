@@ -1,34 +1,53 @@
 # SegFormer 单品分割 · Windows 运行指南
 
-可单独解压 SegFormer 包或使用完整项目。独立包只需本方案的源码和依赖，测试时请设置 PYTHONPATH=src。所有命令均在项目根目录用 PowerShell 执行。只调用 `train` 才会更新模型参数。新模块不改动 Qt 或原 YOLO 命令。
+独立 C++ 库、Windows 构建和三端对比见 [C++ 模板定位指南](cpp.md)。
+
+在 **Windows 命令提示符（CMD）** 中切换到项目根目录。示例使用 `D:\PrintDetetion`，路径有空格时保留双引号。每条命令占一行，可直接粘贴执行。只有 `train` 会训练模型。
+
+```cmd
+cd /d "D:\PrintDetetion"
+```
 
 ## 1. 准备环境
 
-**完整项目**（根目录有新版 pyproject.toml 和 uv.lock）。Mac 与 Windows 都在根目录执行以下命令，锁文件已包含 Transformers、PyTorch 和 YOLO 依赖。
+请使用 Python 3.12 x64 和新版 uv。根据下载的包选择一种安装方式。
 
-```bash
+### 完整项目
+
+根目录包含 pyproject.toml 和 uv.lock。普通依赖与 CUDA 12.8 安装包均已锁定到阿里云镜像。torch 约 2.75 GB，下面将下载超时设为 600 秒。如果现有环境还装有项目外的工具，第一步同步可用 `uv sync --locked --inexact`。
+
+```cmd
+set "UV_HTTP_TIMEOUT=600"
 uv sync --locked
 uv run --locked print-segformer --help
-uv run --locked pytest -q tests/segformer
+uv run --locked pytest -q tests\segformer
 ```
 
-Windows 服务器请使用已有的 Python 3.12 x64 与新版 uv。普通包和 CUDA 12.8 安装包都已锁定到阿里云镜像。torch 包约 2.75 GB，下载较慢时可先在 PowerShell 设置 `$env:UV_HTTP_TIMEOUT="600"`。若服务器已有项目外的工具，请用 `uv sync --locked --inexact` 保留这些工具。
+### 独立分割增量包
 
-在 Windows 服务器验证 PyTorch。脚本默认检查第一张可见 CUDA 卡，打印显卡名称、总显存、计算能力及 cuDNN 版本，执行矩阵乘法、卷积和反向传播，再核对数值。不会训练网络或下载权重。
+仅在已有 PyTorch 的项目环境中使用。完整项目跳过本节。
 
-```powershell
-uv run --locked python scripts/check_gpu.py
+```cmd
+uv pip install --default-index https://mirrors.aliyun.com/pypi/simple/ --python ".venv\Scripts\python.exe" -r "requirements\segformer.txt"
 ```
 
-确认输出设备为 RTX 5070，末行有 `[PASS]` 且 `$LASTEXITCODE` 为 0。失败时不会回退到 CPU。多卡可追加 `--device cuda:1`，Mac 追加 `--device mps`。独立包使用 `.\.venv\Scripts\python.exe scripts/check_gpu.py`。
+如需单独运行增量包的测试，先确保环境中已安装 pytest。
 
-**仅有独立分割增量包**时，使用已有的 Python 3.12 + PyTorch 环境，执行 `uv pip install --default-index https://mirrors.aliyun.com/pypi/simple/ --python .\.venv\Scripts\python.exe -r requirements/segformer.txt`。完整项目跳过这一步。
-
-后续 Windows 示例使用项目虚拟环境。完整项目也可将 `& $py scripts/segformer/run.py` 替换为 `uv run --locked print-segformer`。
-
-```powershell
-$py = ".\.venv\Scripts\python.exe"
+```cmd
+set "PYTHONPATH=%CD%\src"
+".venv\Scripts\python.exe" -m pytest -q tests\segformer
 ```
+
+### 验证 GPU
+
+以下命令两种安装方式都能使用，无需激活虚拟环境。脚本会检查矩阵乘法、卷积和反向传播，不下载权重。
+
+```cmd
+".venv\Scripts\python.exe" scripts\check_gpu.py
+echo %ERRORLEVEL%
+```
+
+确认显示 RTX 5070、`[PASS]` 和退出码 `0`。失败时不会回退到 CPU。多卡可在验证命令末尾追加 `--device cuda:1`。
 
 ## 2. 转换 YOLO 多边形
 
@@ -46,12 +65,10 @@ datasets/segformer/
     └── val/     201.txt, ...
 ```
 
-在项目根目录运行下列命令。原图在其他位置时，只改 $root。程序不会重新划分或改写原图和标签。
+如果原图放在其他位置，请将这里的 `--root` 和后面验收命令的 `--images`、`--labels` 改为实际路径。程序不会重新划分或改写原图和标签。
 
-```powershell
-$root = "datasets/segformer"
-$cache = "datasets/segformer/cache"
-& $py scripts/segformer/run.py prepare --root $root --out $cache
+```cmd
+".venv\Scripts\python.exe" scripts\segformer\run.py prepare --root "datasets\segformer" --out "datasets\segformer\cache"
 ```
 
 省略 `--out` 会写入数据根目录的 cache 子目录。已有缓存不会被覆盖，重跑请换新路径。两组均通过检查后才生成最终目录。
@@ -61,24 +78,48 @@ $cache = "datasets/segformer/cache"
 - 每组 `index.json` 记录文件名、原图尺寸和前景占比。训练缓存 `images/` 和 `masks/` 已同步缩放，0 为背景，1 为产品，255 为忽略补边。
 - 缺标注、孤立标签、两组同名、跨组完全相同的灰度像素或混用检测框会导致准备失败。检查不识别相似连拍，请另行核对采集批次。
 
-单组模式仍可用 `prepare --images 目录 --labels 目录 --out 新目录`，仅转换一组，不检查跨组重复。
+如需单独转换一组，可使用以下命令。单组模式不检查跨组重复。
+
+```cmd
+".venv\Scripts\python.exe" scripts\segformer\run.py prepare --images "datasets\segformer\images\train" --labels "datasets\segformer\labels\train" --out "datasets\segformer\cache-single\train"
+```
 
 ## 3. Windows 训练入口
 
-```powershell
-& $py scripts/segformer/run.py train --data $cache --out models/segformer/b2-01
+服务器仅允许镜像访问，请先将 MIT-B2 的完整预训练模型目录（含 config.json 和权重）放到本地，在 `configs\segformer\segmentation.yaml` 中把 `model` 改为本地路径，例如 `D:/PrintDetetion/models/segformer/mit-b2`。以下命令启用离线加载，再启动训练。已有同名输出目录时，请为本次训练另选名称，并同步调整后续权重路径。
+
+```cmd
+set "HF_HUB_OFFLINE=1"
+".venv\Scripts\python.exe" scripts\segformer\run.py train --data "datasets\segformer\cache" --out "models\segformer\b2-01"
 ```
 
-默认读取 configs/segformer/segmentation.yaml。四个子命令均支持 --config 指定另一份配置。uv 仅负责安装 Python 依赖。预训练权重另行提供。仅允许镜像的服务器请从可用镜像取得 nvidia/mit-b2 的完整模型目录（含 config.json 和权重），将 model 改为本地路径，例如 `D:/PrintDetetion/models/segformer/mit-b2`。训练前设置 `$env:HF_HUB_OFFLINE="1"`，避免回连官方模型站。仅加载编码器，二分类解码头随机初始化。部署前核对所用权重和代码的授权条款。
+四个子命令均支持 `--config` 指定另一份配置。训练仅加载预训练编码器，二分类解码头随机初始化。部署前核对权重和代码的授权条款。
 
 默认 2048、batch 1、累积 4、CUDA AMP、交叉熵加前景 Dice，最多 100 轮、早停 20 轮。CUDA 显存峰值尚未实测。若显存不足，尝试将 size 改为 1536 或 1024，重新准备两组缓存并换输出目录。切换 B3 可修改 model 为 nvidia/mit-b3。
 
-history.jsonl 记录每轮损失和验证集平均前景 IoU。best 和 last 是可加载的模型目录，不含优化器状态。best 按网络原始验证 IoU 选择，背景泄漏须另做原图验收。
+### 训练进度与记录
+
+训练命令默认使用 `--progress auto`。交互式终端中，Train 显示本轮累计平均 Loss，Val 显示已验证样本的平均前景 IoU。方括号内依次为已用时间、当前阶段预计剩余时间和批次速度。每轮摘要中的预计剩余时间按完整计划估算，提前停止会缩短实际用时。
+
+示例输出（模拟数据）：
+
+```text
+  Epoch 007/100  ------------------------------------------------
+  Train 100%|████████████████| 240/240, Loss 0.02340 [01:24<00:00, 2.86it/s]
+  Val   100%|████████████████| 30/30, IoU 98.27% [00:06<00:00, 5.00it/s]
+  Loss 0.02340  |  验证 IoU 98.27%  |  最佳 98.27% (第 7 轮)
+  已更新最佳权重  |  用时 00:01:32  |  峰值显存 9.23 GiB  |  预计剩余 02:22:36
+```
+
+- 终端不显示进度条时，追加 `--progress always`。重定向到文件时，auto 模式按阶段约每 25% 输出一行。追加 `--progress off` 可关闭批次进度，保留每轮摘要。
+- 峰值显存只在 CUDA 设备上显示，指当轮 PyTorch 张量分配峰值。连续未提升次数达到 patience 时会提示早停。
+
+history.jsonl 保留每轮损失和验证集平均前景 IoU，并记录耗时、峰值显存、最佳轮次、最佳 IoU 和连续未提升次数。best 和 last 是可加载的模型目录，不含优化器状态。best 按网络原始验证 IoU 选择，背景泄漏须另做原图验收。
 
 ## 4. 原图验收
 
-```powershell
-& $py scripts/segformer/run.py infer --weights models/segformer/b2-01/best --images "$root\images\val" --labels "$root\labels\val" --out outputs/segformer/b2-val
+```cmd
+".venv\Scripts\python.exe" scripts\segformer\run.py infer --weights "models\segformer\b2-01\best" --images "datasets\segformer\images\val" --labels "datasets\segformer\labels\val" --out "outputs\segformer\b2-val"
 ```
 
 无标签推理省略 --labels。每张图输出原始大小的 0/255 PNG、绿色 ROI 缩略图和 report.json 中的一条记录。坐标 roi 为左、上、右、下，右和下为不包含的终点。失败时 roi 为空，输出全黑，调用方必须先检查 success。
@@ -91,9 +132,9 @@ history.jsonl 记录每轮损失和验证集平均前景 IoU。best 和 last 是
 
 ## 5. 导出和对照
 
-```powershell
-& $py scripts/segformer/run.py export --weights models/segformer/b2-01/best --out models/segformer/b2-01/best.onnx
-& $py scripts/segformer/run.py infer --weights models/segformer/b2-01/best.onnx --images "$root\images\val" --labels "$root\labels\val" --out outputs/segformer/b2-ort
+```cmd
+".venv\Scripts\python.exe" scripts\segformer\run.py export --weights "models\segformer\b2-01\best" --out "models\segformer\b2-01\best.onnx"
+".venv\Scripts\python.exe" scripts\segformer\run.py infer --weights "models\segformer\b2-01\best.onnx" --images "datasets\segformer\images\val" --labels "datasets\segformer\labels\val" --out "outputs\segformer\b2-ort"
 ```
 
-输入 image 为固定 [1,3,S,S] float32。灰度图先等比线性缩放，居中补 114，复制三通道并除以 255。ImageNet 标准化在模型内部。输出 logits 为 [1,2,S,S]，背景在前，产品在后。去补边、阈值化、矩形拟合、回退和原图内缩在图外执行。保持 size 和 fill 与训练一致。C++ 的 cpp/include/segformer/geometry.h 只实现去补边后的坐标反算，尚不包含 TensorRT 引擎或完整后处理。
+输入 image 为固定 [1,3,S,S] float32。灰度图先等比线性缩放，居中补 114，复制三通道并除以 255。ImageNet 标准化在模型内部。输出 logits 为 [1,2,S,S]，背景在前，产品在后。去补边、阈值化、矩形拟合、回退和原图内缩在图外执行。保持 size 和 fill 与训练一致。[C++ 独立库](cpp.md) 已实现 ONNX Runtime CPU 推理及后处理。

@@ -1,5 +1,6 @@
 """Fine-tuning entry point, only called by the explicit train subcommand."""
 import json
+from time import perf_counter
 
 import torch
 from torch.nn import functional as F
@@ -8,6 +9,7 @@ from transformers import SegformerForSemanticSegmentation
 
 from .data import read, tensor
 from .network import Segmenter, device
+from .progress import duration, phase, show_epoch, show_run
 
 
 class Pairs(Dataset):
@@ -38,19 +40,24 @@ def loss(logits, target):
 
 
 @torch.inference_mode()
-def validate(net, loader, dev):
+def validate(net, loader, dev, progress="auto"):
     net.eval()
-    scores = []
-    for x, y in loader:
-        pred = (net(x.to(dev)).argmax(1).cpu() == 1) & (y != 255)
-        gt = y == 1
-        union = (pred | gt).sum((1, 2))
-        hits = (pred & gt).sum((1, 2))
-        scores.extend(torch.where(union > 0, hits / union, 1.).tolist())
-    return sum(scores) / len(scores)
+    count = 0
+    running = 0.
+    with phase("  Val  ", len(loader), progress) as update:
+        for i, (x, y) in enumerate(loader, 1):
+            pred = (net(x.to(dev)).argmax(1).cpu() == 1) & (y != 255)
+            gt = y == 1
+            union = (pred | gt).sum((1, 2))
+            hits = (pred & gt).sum((1, 2))
+            batch_scores = torch.where(union > 0, hits / union, 1.).tolist()
+            running += sum(batch_scores)
+            count += len(batch_scores)
+            update(i, f"IoU {running/count:.2%}")
+    return running / count
 
 
-def train(data, out, cfg):
+def train(data, out, cfg, progress="auto"):
     torch.manual_seed(cfg["seed"])
     dev = device(cfg)
     train_set, val_set = (Pairs(data / split, cfg) for split in ("train", "val"))
@@ -61,6 +68,9 @@ def train(data, out, cfg):
         raise FileExistsError(out)
     loader = DataLoader(train_set, batch_size=cfg["batch"], shuffle=True)
     valid = DataLoader(val_set, batch_size=1)
+    amp = dev.type == "cuda" and cfg["amp"]
+    hardware = torch.cuda.get_device_name(dev) if dev.type == "cuda" else str(dev)
+    show_run(cfg, hardware, amp, len(train_set), len(val_set), out)
     base = SegformerForSemanticSegmentation.from_pretrained(
         cfg["model"], num_labels=2, id2label={0: "background", 1: "product"},
         label2id={"background": 0, "product": 1})
@@ -69,39 +79,57 @@ def train(data, out, cfg):
         {"params": base.segformer.parameters(), "lr": cfg["encoder_lr"]},
         {"params": base.decode_head.parameters(), "lr": cfg["decoder_lr"]},
     ], weight_decay=cfg["weight_decay"])
-    amp = dev.type == "cuda" and cfg["amp"]
     scaler = torch.amp.GradScaler("cuda", enabled=amp)
     acc = cfg["accumulate"]
-    best, stale = -1., 0
+    best, best_epoch, stale = -1., 0, 0
     out.mkdir(parents=True, exist_ok=False)
+    started = perf_counter()
     for epoch in range(1, cfg["epochs"]+1):
+        epoch_start = perf_counter()
+        print(f"\n  Epoch {epoch:03d}/{cfg['epochs']:03d}  " + "-" * 48, flush=True)
+        if dev.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(dev)
         net.train()
         total = 0.
         optimizer.zero_grad(set_to_none=True)
-        for i, (x, y) in enumerate(loader):
-            with torch.autocast("cuda", enabled=amp):
-                logits = net(x.to(dev))
-            value = loss(logits, y.to(dev))
-            if not torch.isfinite(value):
-                raise FloatingPointError(f"epoch={epoch} batch={i} loss 非有限")
-            total += value.item()
-            group_size = min(acc, len(loader) - (i // acc)*acc)
-            scaler.scale(value / group_size).backward()
-            if (i+1) % acc == 0 or i+1 == len(loader):
-                scaler.step(optimizer)
-                scaler.update()
-                optimizer.zero_grad(set_to_none=True)
-        score = validate(net, valid, dev)
-        row = {"epoch": epoch, "loss": total/len(loader), "val_mean_iou": score}
-        print(row, flush=True)
-        with (out / "history.jsonl").open("a", encoding="utf-8") as f:
-            print(json.dumps(row), file=f)
+        with phase("  Train", len(loader), progress) as update:
+            for i, (x, y) in enumerate(loader):
+                with torch.autocast("cuda", enabled=amp):
+                    logits = net(x.to(dev))
+                value = loss(logits, y.to(dev))
+                if not torch.isfinite(value):
+                    raise FloatingPointError(f"epoch={epoch} batch={i} loss 非有限")
+                total += value.item()
+                group_size = min(acc, len(loader) - (i // acc)*acc)
+                scaler.scale(value / group_size).backward()
+                if (i+1) % acc == 0 or i+1 == len(loader):
+                    scaler.step(optimizer)
+                    scaler.update()
+                    optimizer.zero_grad(set_to_none=True)
+                update(i+1, f"Loss {total/(i+1):.5f}")
+        score = validate(net, valid, dev, progress)
         improved = score > best
         for tag in (["last", "best"] if improved else ["last"]):
             base.save_pretrained(out / tag)
             (out / tag / "pipeline.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-        stale = 0 if improved else stale+1
-        best = max(best, score)
-        if stale >= cfg["patience"]:
+        if improved:
+            best, best_epoch, stale = score, epoch, 0
+        else:
+            stale += 1
+        now = perf_counter()
+        peak = torch.cuda.max_memory_allocated(dev) / 2**30 if dev.type == "cuda" else None
+        row = {"epoch": epoch, "loss": total/len(loader), "val_mean_iou": score,
+               "seconds": round(now - epoch_start, 3), "peak_gpu_gib": peak,
+               "best_epoch": best_epoch, "best_val_mean_iou": best, "stale": stale}
+        with (out / "history.jsonl").open("a", encoding="utf-8") as f:
+            print(json.dumps(row), file=f)
+        stop = stale >= cfg["patience"]
+        remaining = 0 if stop else (now-started) / epoch * (cfg["epochs"]-epoch)
+        show_epoch(row, cfg["patience"], remaining)
+        if stop:
             break
+    status = "触发早停" if stop else "训练完成"
+    print(f"\n{'=' * 68}\n  {status}   |   {epoch} 轮   |   总用时 {duration(perf_counter()-started)}"
+          f"\n  最佳验证 IoU {best:.2%} (第 {best_epoch} 轮)   |   权重 {out / 'best'}"
+          f"\n  训练记录  {out / 'history.jsonl'}\n{'=' * 68}", flush=True)
     return {"best_val_mean_iou": best, "weights": str(out / "best")}

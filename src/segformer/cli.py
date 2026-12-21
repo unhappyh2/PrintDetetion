@@ -24,6 +24,8 @@ def main(argv=None):
             p.add_argument("--weights", required=True, type=Path)
         if name == "train":
             p.add_argument("--data", required=True, type=Path)
+            p.add_argument("--progress", choices=("auto", "always", "off"), default="auto",
+                           help="auto 终端进度条或分段日志，always 强制进度条，off 仅每轮摘要")
     args = parser.parse_args(argv)
     cfg = load_yaml(args.config)
     check(cfg)
@@ -39,7 +41,8 @@ def main(argv=None):
             result = prepare(args.images, args.labels, args.out, cfg)
     elif args.cmd == "train":
         from .train import train
-        result = train(args.data, args.out, cfg)
+        train(args.data, args.out, cfg, progress=args.progress)
+        return
     elif args.cmd == "export":
         from .network import export
         result = export(args.weights, args.out, cfg)

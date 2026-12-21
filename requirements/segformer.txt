@@ -1,4 +1,5 @@
 # Add to a Python 3.12 environment with the platform-specific PyTorch already installed.
+tqdm>=4.66
 transformers==4.57.6
 numpy>=1.26
 opencv-python>=4.10
