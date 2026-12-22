@@ -4,6 +4,17 @@ __pycache__/
 .venv/
 .venv-segformer/
 .pytest_cache/
+.env
+.env.*
+!.env.example
+
+# 本地编译、打包与 IDE 缓存
+/build/
+/dist/
+/cpp/build*/
+cmake-build-*/
+.vs/
+*.zip
 
 # Data & model artifacts (大文件不进 git)
 models/*
@@ -12,10 +23,15 @@ datasets/*
 !datasets/.gitkeep
 outputs/*
 !outputs/.gitkeep
+*.onnx
+*.onnx.data
+*.safetensors
+*.engine
+*.pt
+*.pth
 
 # ultralytics 产物
 runs/
-/yolo*.pt
 
 # 生成物: 含机器绝对路径, 勿提交
 configs/dataset.yaml
