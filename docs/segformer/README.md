@@ -51,37 +51,42 @@ echo %ERRORLEVEL%
 
 ## 2. 转换多边形标注
 
-使用人工轮廓标注，类别 0，每行是类别和至少三对归一化坐标。同图多行取并集。空传送带需要同名空 txt。缺文件、检测框、超界点或零面积轮廓会报错。仅接受 8-bit 图，彩色图转灰度。原图和标签目录各自平铺，不递归。
+使用人工轮廓标注，类别 0，每行是类别和至少三对归一化坐标。同图多行取并集。空传送带需要同名空 txt。缺文件、检测框、超界点或零面积轮廓会报错。仅接受 8-bit 图，彩色图转灰度。每个批次内的原图和标签目录各自平铺，不递归。
 
-沿用现有的训练集和验证集，无须测试集或 data.yaml。示例目录如下，图片与标注分目录存放。
+无须测试集或 data.yaml。示例目录如下，图片与标注分目录存放。
 
 ```text
 datasets/segformer/
-├── images/
-│   ├── train/   001.png, ...
-│   └── val/     201.png, ...
-└── labels/
-    ├── train/   001.txt, ...
-    └── val/     201.txt, ...
+├── one/                     批次一
+│   ├── images/
+│   │   ├── train/   001.png, ...
+│   │   └── val/     201.png, ...
+│   └── labels/
+│       ├── train/   001.txt, ...
+│       └── val/     201.txt, ...
+├── two/                     批次二, 结构同上
+└── cache/                   prepare 输出
 ```
 
 如果原图放在其他位置，请将这里的 `--root` 和后面验收命令的 `--images`、`--labels` 改为实际路径。程序不会重新划分或改写原图和标签。
+
+数据按批次追加：根目录下每个子目录（one、two、three…）是一个批次，内部同样是 images/{train,val} 与 labels/{train,val}。prepare 扫描全部批次合并进同一 cache。重复运行即增量更新：图和标注的修改时间与大小都没变的样本直接跳过，新样本或改过的样本重新处理；与已有样本像素完全相同的新图会跳过并提示。删除批次或图片后重跑，对应 cache 条目自动清理。size 或 fill 改动后旧 cache 不能复用，请换新 --out。
 
 ```cmd
 ".venv\Scripts\python.exe" scripts\segformer\run.py prepare --root "datasets\segformer" --out "datasets\segformer\cache"
 ```
 
-省略 `--out` 会写入数据根目录的 cache 子目录。已有缓存不会被覆盖，重跑请换新路径。两组均通过检查后才生成最终目录。
+省略 `--out` 会写入数据根目录的 cache 子目录。校验问题会汇总为一次报错，报错时不改动 cache；两组均通过检查后才更新最终目录。
 
 - `summary.json` 记录两个集合的图片数和空标签数。若全部图片都有产品，empty 应为 0。
 - `train/previews/` 和 `val/previews/` 是去掉补边的预览，绿色表示产品，红色 EMPTY 表示空标签。检查大面积深色印刷是否都在绿色内、固定夹是否在绿色外。标注保留真实边缘，内缩只在推理时执行。
-- 每组 `index.json` 记录文件名、原图尺寸和前景占比。训练缓存 `images/` 和 `masks/` 已同步缩放，0 为背景，1 为产品，255 为忽略补边。
-- 缺标注、孤立标签、两组同名、跨组完全相同的灰度像素或混用检测框会导致准备失败。检查不识别相似连拍，请另行核对采集批次。
+- 每组 `index.json` 记录批次、原文件名、原图尺寸和前景占比，缓存文件名带批次前缀。训练缓存 `images/` 和 `masks/` 已同步缩放，0 为背景，1 为产品，255 为忽略补边。
+- 缺标注、孤立标签、两组同名或混用检测框会导致准备失败。检查不识别相似连拍，请另行核对采集批次。
 
-如需单独转换一组，可使用以下命令。单组模式不检查跨组重复。
+如需单独转换一组，可使用以下命令。单组模式不做像素查重。
 
 ```cmd
-".venv\Scripts\python.exe" scripts\segformer\run.py prepare --images "datasets\segformer\images\train" --labels "datasets\segformer\labels\train" --out "datasets\segformer\cache-single\train"
+".venv\Scripts\python.exe" scripts\segformer\run.py prepare --images "datasets\segformer\one\images\train" --labels "datasets\segformer\one\labels\train" --out "datasets\segformer\cache-single\train"
 ```
 
 ## 3. Windows 训练入口
@@ -118,8 +123,8 @@ set "CACHE=datasets\segformer\cache-v2-1536"
 
 ```cmd
 set "CFG=configs\segformer\segmentation_v2.yaml"
-".venv\Scripts\python.exe" scripts\segformer\run.py infer --config "%CFG%" --weights "models\segformer\b2-05\best" --images "datasets\segformer\images\val" --labels "datasets\segformer\labels\val" --out "outputs\segformer\b2-05-no-inset"
-".venv\Scripts\python.exe" scripts\segformer\run.py infer --config "%CFG%" --weights "models\segformer\b2-v2\best" --images "datasets\segformer\images\val" --labels "datasets\segformer\labels\val" --out "outputs\segformer\b2-v2-val"
+".venv\Scripts\python.exe" scripts\segformer\run.py infer --config "%CFG%" --weights "models\segformer\b2-05\best" --images "datasets\segformer\one\images\val" --labels "datasets\segformer\one\labels\val" --out "outputs\segformer\b2-05-no-inset"
+".venv\Scripts\python.exe" scripts\segformer\run.py infer --config "%CFG%" --weights "models\segformer\b2-v2\best" --images "datasets\segformer\one\images\val" --labels "datasets\segformer\one\labels\val" --out "outputs\segformer\b2-v2-val"
 ```
 
 ### V1 从 MIT-B2 训练
@@ -157,7 +162,7 @@ history.jsonl 保留每轮损失和验证集平均前景 IoU，并记录耗时�
 ## 4. 原图验收
 
 ```cmd
-".venv\Scripts\python.exe" scripts\segformer\run.py infer --weights "models\segformer\b2-01\best" --images "datasets\segformer\images\val" --labels "datasets\segformer\labels\val" --out "outputs\segformer\b2-val"
+".venv\Scripts\python.exe" scripts\segformer\run.py infer --weights "models\segformer\b2-01\best" --images "datasets\segformer\one\images\val" --labels "datasets\segformer\one\labels\val" --out "outputs\segformer\b2-val"
 ```
 
 无标签推理省略 --labels。每张图输出原始大小的 0/255 PNG、绿色 ROI 缩略图和 report.json 中的一条记录。坐标 roi 为左、上、右、下，右和下为不包含的终点。失败时 roi 为空，输出全黑，调用方必须先检查 success。
@@ -172,7 +177,7 @@ history.jsonl 保留每轮损失和验证集平均前景 IoU，并记录耗时�
 
 ```cmd
 ".venv\Scripts\python.exe" scripts\segformer\run.py export --weights "models\segformer\b2-01\best" --out "models\segformer\b2-01\best.onnx"
-".venv\Scripts\python.exe" scripts\segformer\run.py infer --weights "models\segformer\b2-01\best.onnx" --images "datasets\segformer\images\val" --labels "datasets\segformer\labels\val" --out "outputs\segformer\b2-ort"
+".venv\Scripts\python.exe" scripts\segformer\run.py infer --weights "models\segformer\b2-01\best.onnx" --images "datasets\segformer\one\images\val" --labels "datasets\segformer\one\labels\val" --out "outputs\segformer\b2-ort"
 ```
 
 输入 image 为固定 [1,3,S,S] float32。灰度图先等比线性缩放，居中补 114，复制三通道并除以 255。ImageNet 标准化在模型内部。输出 logits 为 [1,2,S,S]，背景在前，产品在后。去补边、阈值化、矩形拟合、回退和原图内缩在图外执行。保持 size 和 fill 与训练一致。[C++ 独立库](cpp.md) 已实现 ONNX Runtime CPU 推理及后处理。
