@@ -1,46 +1,52 @@
-# AGENTS.md — 8K/16K 线扫印刷检测 CNN 自动粗定位（独立模型与 C++ 调试阶段）
+# AGENTS.md — 8K/16K 线扫印刷品 SegFormer 分割（Python 管线与 C++ 部署）
 
 ## 1. 当前阶段定位与边界（Important）
 
-* **本阶段严禁修改原有 Qt 业务软件代码**：所有开发与调试均在**独立的模型训练目录**和**独立的 C++ 测试工程（TestBench）**中进行。
-* **设计目标**：构建一个**零 Qt 依赖的纯 C++ 核心库**（`OpenCV` + `TensorRT` / `CUDA`）及配套命令行调试程序，完成模型推理、坐标反算、传统兜底与 `8-bit mask` 验证，并为下一阶段接入主软件预留干净接口。
-* **输入与环境**：`8K/16K` 分辨率 `8-bit` 线扫图像（单张单品，传送带/深色背景），目标节拍 `1–10 fps`，GPU 为 `NVIDIA RTX 4070`。
+* **本阶段严禁修改原有 Qt 业务软件代码**：所有开发与调试均在独立的模型训练目录和独立的 C++ 测试工程（TestBench）中进行，产物以静态库/头文件形式对接。
+* **技术方案**：SegFormer 语义分割产品前景，输出原图尺寸的 8-bit Mask（0/255），推理端按配置内缩（V1 默认每边 30 像素，V2 为 0 靠边界损失贴边）。YOLO 检测方案已废弃删除，历史资料仅存于 `docs/segformer/history/`。
+* **输入与环境**：`8K/16K` 分辨率 `8-bit` 线扫图像（单张单品，不锈钢滚筒传送带背景，打光后背景偏白亮、产品灰度偏低）。部署端 C++ 使用 OpenCV + ONNX Runtime；TensorRT 与性能验收另行进行。
 
-## 2. 建议项目目录结构
+## 2. 项目目录结构（实际布局）
 
 ```text
-roi_detector_poc/
-├── scripts/                 # Python 数据转换、模型训练、ONNX 导出与坐标对齐验证
-├── models/                  # 训练权重 (.pt)、ONNX 模型与 TensorRT engine 文件
-├── config/                  # 运行参数配置 (JSON/INI: 引擎路径、阈值、外扩比例、门禁范围)
-├── include/                 # 纯 C++ 核心库对外头文件 (如 segformer/product_segmenter.h，不依赖 Qt)
-├── src/                     # 核心库实现 (预处理、TensorRT 推理、反算、门禁、传统兜底、Mask)
-└── app/                     # 独立命令行调试入口 (main.cpp: 批量读图、耗时统计、保存可视化与 Mask)
+PrintDetetion/
+├── configs/segformer/       # segmentation.yaml (V1)、segmentation_v2.yaml (V2 微调)
+├── cpp/                     # 纯 C++ 核心库: include/segformer、src/segformer、app/
+├── src/segformer/           # Python: config、data、boundary、network、train、infer、export、verify
+├── scripts/segformer/       # run.py 统一入口、compare.py 三端对比、运行测试.command
+├── tests/segformer/         # pytest 用例 + C++ 单元测试
+├── datasets/segformer/      # 批次数据 one/two/… + cache（不进 git）
+├── models/segformer/        # best/last/history.jsonl/onnx（不进 git）
+└── outputs/segformer/       # 推理与验收输出（不进 git）
 ```
+
+数据按批次追加：每个批次目录内为 `images/{train,val}` 与 `labels/{train,val}`；`prepare` 扫描全部批次增量更新同一 cache，像素查重跳过重复并警告。
 
 ## 3. 编码与工程红线（Must Follow）
 
 ### 3.1 解耦与可移植性（为后续接入 Qt 铺路）
-* `include/` 与 `src/` 下的核心检测库**严禁引入任何 Qt 头文件或 UI 依赖**，仅依赖 C++17 标准库、`OpenCV` 和 `TensorRT/CUDA`，确保未来可直接编译为静态库/动态库嵌入主软件。
-* 外部调用必须通过清晰的输入/输出结构体交互（返回 `roi_box`、`mask`、`confidence`、`is_fallback`、`reason_code` 及分阶段耗时），避免全局变量或隐式状态。
+* `cpp/include` 与 `cpp/src` 下的核心库**严禁引入任何 Qt 头文件或 UI 依赖**，仅依赖 C++17 标准库、OpenCV 和 ONNX Runtime，确保可直接编译为静态库嵌入主软件。
+* 对外接口为 `cpp/include/segformer/product_segmenter.h`：构造传入模型与 pipeline.json 路径，加载失败抛异常；`segment` 返回独立 Mask 与内缩后角点轮廓，`segmentMask` 提供轻量调用；实例可被多个建模线程共享，内部串行使用推理缓冲。
 
-### 3.2 性能与显存安全（8K/16K 大图规范）
-* TensorRT `IExecutionContext` 与 CUDA 显存缓冲区（`cudaMalloc`）必须在初始化阶段预分配并在推理循环中复用，**严禁每帧重复申请与释放显存**。
-* 处理 `8K/16K` 原图时，减少不必要的 `cv::Mat::clone()` 全图拷贝；推理时仅将下采样后的小图拷入 GPU 显存。
-* 调试程序需分别统计并打印 `preprocess_ms`、`infer_ms`、`postprocess_and_fallback_ms`，确保端到端耗时满足 `10 fps`（`< 100 ms/帧`）要求。
+### 3.2 大图规范
+* 处理 `8K/16K` 原图时减少不必要的 `cv::Mat::clone()` 全图拷贝；推理缓冲在初始化阶段预分配并复用，**严禁每帧重复申请释放**。
+* 调试程序（`segformer_test`）按图输出耗时统计（预处理/推理/后处理），供端到端节拍评估；TensorRT 优化时沿用同一口径。
 
 ### 3.3 训推一致性（严格对齐）
-* 预处理细节（等比 `Letterbox` 缩放公式、补边值 `114`、归一化系数 `1/255.0`、8-bit 单通道转 3 通道方式）必须在 Python 导出端与 C++ 推理端完全一致。
-* 每次更新模型或修改预处理代码后，必须运行双端一致性校验：同一测试图在 Python 与 C++ 反算回 `8K/16K` 原图的矩形框坐标误差须 **小于 1 像素**。
+* 预处理细节（等比 Letterbox 缩放、补边值 `114`、灰度复制三通道、`1/255` 缩放、ImageNet 标准化在模型内部）必须在 Python 导出端、ONNX 端与 C++ 端完全一致。
+* 每次更新模型或修改预处理后，必须跑三端对比（`scripts/segformer/compare.py`）：同一测试图 torch / Python-ONNX / C++ 的状态、半开坐标与 Mask 像素逐项一致，任意差异非零退出。
+* 反算回原图的坐标使用银行家舍入（`std::nearbyint`），与 Python `letterbox_params`/`restore_segment` 逐位对齐，误差须小于 1 像素（`tests/segformer/segmenter_test.cpp` 覆盖）。
 
-### 3.4 边界安全与回退机制
-* 反算回原图并加上安全外扩边距后的矩形框，必须执行 `std::clamp` 裁剪到 `[0, width - 1]` 与 `[0, height - 1]`，并校验 `x2 > x1 && y2 > y1`，杜绝越界访问。
-* 当无检测框、置信度低于阈值、或框面积/长宽比超出合法区间时，**必须触发传统图像处理兜底**并写入明确原因码（`NO_BOX` / `LOW_CONF` / `SIZE_OUTLIER` / `MULTI_CONFLICT`）；传统兜底也失败时返回 `success = false`（`FALLBACK_FAILED`）。
-* 所有阈值、安全边距比例、输入尺寸与门禁区间必须从 `config/` 配置文件加载，**禁止硬编码**。
+### 3.4 边界安全与门禁
+* 反算回原图的矩形必须裁剪到 `[0, width-1]`、`[0, height-1]`，并校验宽高为正，杜绝越界访问。
+* 网络结果通过门禁（置信度、面积占比、长宽比、矩形度、冲突比、对比度）后给出 `roi`；门禁不过按亮产品/暗背景尝试 Otsu 兜底，无法确认则拒绝并给出 `fallback_reason`。运行时异常直接上报，不走兜底。
+* 所有阈值、内缩量与门禁区间从 pipeline.json / YAML 配置加载，**禁止硬编码**。
 
 ## 4. 调试验证要求
 
-AI 助手在生成或修改代码时，需确保独立调试程序支持以下验证能力：
-1. **批量目录推理**：支持指定本地测试图像文件夹，自动遍历处理并汇总成功率、回退率与平均/最大耗时。
-2. **可视化与 Mask 落盘**：支持将原图矩形框绘制输出（缩略图或原图）以及最终生成的 `CV_8UC1`（`0/255`）`mask` 保存到指定输出目录，方便人工核对。
-3. **边界用例覆盖**：代码逻辑需能正确处理正常单品图、低对比度/反光图、空传送带无产品图以及非标准长宽比线扫图。
+AI 助手在生成或修改代码时，需确保验证能力持续可用：
+1. **批量目录推理**：指定测试图目录批量处理，汇总 success_rate、fallback_rate 与耗时（`run.py infer` 与 C++ `segformer_test`）。
+2. **Mask 与可视化落盘**：原始尺寸 0/255 PNG、绿色 ROI 缩略图、`report.json` 逐图记录（`raw_roi` 为内缩前坐标）。
+3. **带标注验收**：传入 `--labels` 后检查 `fp`（背景误入必须为零才算 passed）、`inward_px`（四边内缩量）与 `passed`；网络置信度不能代替这项验收。
+4. **边界用例覆盖**：正常单品、低对比度/反光、空传送带（无框才合格）、非标准长宽比线扫图。
+5. **回归测试**：`uv run --locked pytest -q tests/segformer` 全绿；C++ 侧 `ctest --test-dir outputs/segformer/build-win -C Release`。
