@@ -39,7 +39,7 @@ GPU 验证脚本由分割方案使用。可用 `--device cuda:1` 指定第二张
 ## 从旧目录迁移
 
 - Python 导入路径由 `printdetetion.*` 和 `printdetetion.segmentation.*` 改为 `segformer.*`。同步到另一台机器时，用新脚本入口或重新安装项目以刷新命令。
-- 原图和标注仍按实际路径传入。SegFormer 读取人工多边形标注，图片与标注分目录存放。数据、权重和结果不随 Git 分发。
+- 原图和标注仍按实际路径传入。数据按批次目录追加（one、two、three…），每批内部 images/{train,val} 与 labels/{train,val}。prepare 增量更新同一 cache，细节见[分割流程](docs/segformer/README.md)。数据、权重和结果不随 Git 分发。
 - SegFormer 在原图上默认每边内缩 30 像素。带标注验收时查看 `fp` 和 `inward_px`，分别检查背景泄漏和边缘损失。
 
 共用资料包括 [工程约定](agent.md) 和 [初期设计](docs/8k_16k_cnn.md)。[SegFormer 历史资料](docs/segformer/history/) 保留当时的目录和命令，当前操作请使用上方运行指南。
