@@ -89,6 +89,25 @@ datasets/segformer/
 ".venv\Scripts\python.exe" scripts\segformer\run.py prepare --images "datasets\segformer\one\images\train" --labels "datasets\segformer\one\labels\train" --out "datasets\segformer\cache-single\train"
 ```
 
+### 可选：提取小样和产品素材
+
+在项目根目录执行。无需运行 prepare 或训练。默认从各批次的 images/train 与 labels/train 中轮流取样，根据标注外接框的位置、大小尽量选取不同样本。也支持直接包含 images/train、labels/train 的旧目录。最多选 12 张有产品图和 3 张空标签图，最长边缩至 2048，不补边、不放大。
+
+```cmd
+".venv\Scripts\python.exe" scripts\segformer\extract_samples.py
+```
+
+输出到独立的 `datasets\generated\时间戳\`。只需传回 `samples.zip`，其中含缩小的整图、原始归一化 TXT 和记录批次、原尺寸、文件名的 manifest.json。服务器另存 masks 二值图、products 透明裁片和 previews 绿线预览。透明度按现有标注生成，原标注漏掉的纸边不会自动恢复。先检查预览中的白边和夹具。
+
+需要更小的传输包可选 JPG。需要在本机建立完整训练素材库可选 --all，提前预留图片、裁片及压缩包空间。
+
+```cmd
+".venv\Scripts\python.exe" scripts\segformer\extract_samples.py --count 10 --empty 3 --format jpg --size 2048
+".venv\Scripts\python.exe" scripts\segformer\extract_samples.py --all --out "datasets\generated\library-01"
+```
+
+默认 --root 为 `datasets\segformer`。脚本不读取 val，按文件名排除 8.bmp、Pic_2026_09_23_134820_3.bmp 和 Pic_2026_09_23_135212_7.bmp，不检查改名副本或近似图。输出目录必须新建且位于输入根目录之外。脚本不会更新训练缓存。
+
 ## 3. Windows 训练入口
 
 ### V2 从 b2-05 微调
