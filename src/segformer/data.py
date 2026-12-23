@@ -2,7 +2,6 @@
 import hashlib
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import cv2 as cv
 import numpy as np
@@ -151,6 +150,7 @@ def prepare(folder, labels, out, cfg):
 def _scan(root, out):
     """Collect every batch source with stat signatures. Aggregated errors only."""
     issues, sources, seen = [], [], {}
+    cache_names = {split: {} for split in ("train", "val")}
     batches = sorted(p for p in Path(root).iterdir() if p.is_dir()
                      and not p.name.startswith(".")
                      and p.resolve() != Path(out).resolve())
@@ -174,6 +174,10 @@ def _scan(root, out):
                 if not label.is_file():
                     issues.append(f"缺少标注 {label}")
                     continue
+                cname = f"{batch.name}_{path.stem}"
+                owner = cache_names[split].setdefault(cname, (batch.name, path.stem))
+                if owner != (batch.name, path.stem):
+                    issues.append(f"缓存文件名冲突: {cname}")
                 key = path.stem.casefold()
                 if key in seen and seen[key][1] != split:
                     issues.append(f"训练与验证集同名: {path.stem} 同时在 "
@@ -186,8 +190,8 @@ def _scan(root, out):
                     continue
                 st, lst = path.stat(), label.stat()
                 sources.append({"batch": batch.name, "split": split, "img": path,
-                                "label": label, "img_sig": (st.st_mtime_ns, st.st_size),
-                                "label_sig": (lst.st_mtime_ns, lst.st_size)})
+                                "label": label, "img_sig": [st.st_mtime_ns, st.st_size],
+                                "label_sig": [lst.st_mtime_ns, lst.st_size]})
     if issues:
         raise ValueError("\n".join(issues))
     return sources
@@ -220,38 +224,80 @@ def _cache_index(out, cfg):
     return {"size": cfg["size"], "fill": cfg["fill"], "rows": rows}
 
 
-def prepare_dataset(root, out, cfg):
-    """Preserve the supplied splits. Publish both together only after validation."""
-    if out.exists():
-        raise FileExistsError(f"{out} 已存在，请用 --out 指定新缓存目录")
-    groups = {}
-    issues = []
-    for split in ("train", "val"):
-        paths = images(root / "images" / split)
-        labels = root / "labels" / split
-        stems = {p.stem.casefold() for p in paths}
-        for path in paths:
-            label = labels / (path.stem + ".txt")
-            if not label.is_file():
-                issues.append(f"缺少标注 {label}")
-        for label in labels.iterdir():
-            if (label.is_file() and label.suffix.lower() == ".txt"
-                    and label.name.lower() != "classes.txt" and label.stem.casefold() not in stems):
-                issues.append(f"缺少对应图片 {label}")
-        groups[split] = (paths, labels)
-    overlap = {p.stem.casefold() for p in groups["train"][0]} & {
-        p.stem.casefold() for p in groups["val"][0]}
-    if overlap:
-        issues.append(f"训练与验证集同名: {sorted(overlap)}")
-    if issues:
-        raise ValueError("\n".join(issues))
+def _cache_files(out, row):
+    # _process_one 写三份: images/masks 用 name(.png), preview 用 .jpg
+    name = Path(row["name"])
+    return [out / row["split"] / "images" / name,
+            out / row["split"] / "masks" / name,
+            out / row["split"] / "previews" / name.with_suffix(".jpg")]
 
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=out.parent, prefix=".prepare-") as tmp:
-        staged = Path(tmp) / "cache"
-        summary = {}
-        for split, (paths, labels) in groups.items():
-            summary[split] = _convert(paths, labels, staged / split, cfg, split=split)
-        (staged / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-        staged.rename(out)
+
+def _write_json(path, payload):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def prepare_dataset(root, out, cfg):
+    """Scan all batches, incrementally refresh the merged cache."""
+    out = Path(out)
+    sources = _scan(root, out)          # 校验失败在此抛出, 不产生任何写入
+    meta = _cache_index(out, cfg)
+    rows = meta["rows"] if meta else []
+    need = ("batch", "split", "source", "name", "img_sig", "label_sig", "sha256",
+            "foreground")
+    rows = [r for r in rows if all(k in r for k in need)]  # 残缺行按孤儿清走, 下轮自愈
+    source_keys = {(s["batch"], s["split"], s["img"].name) for s in sources}
+    by_key = {(r["batch"], r["split"], r["source"]): r for r in rows}
+    # 只有仍存在的源为像素查重背书: 改名/删除批次的旧行不再占用 hash
+    hashes = {r["sha256"]: r for r in rows
+              if r.get("sha256") and (r["batch"], r["split"], r["source"]) in source_keys}
+    live, parts, processed, skipped_dup = {}, {s: [] for s in ("train", "val")}, 0, 0
+    for src in sources:
+        key = (src["batch"], src["split"], src["img"].name)
+        row = by_key.get(key)
+        if (row and row.get("sha256") and row["img_sig"] == src["img_sig"]
+                and row["label_sig"] == src["label_sig"]
+                and all(f.is_file() for f in _cache_files(out, row))):
+            live[key] = row
+            parts[src["split"]].append(row)
+            continue
+        img = read(src["img"])
+        digest = hashlib.sha256(img).hexdigest()
+        prev = hashes.get(digest)
+        if prev is not None and prev is not row:  # 撞自身旧行是重处理, 不算重复
+            del img
+            print(f"跳过重复: {src['img']} 与 {prev['batch']}/{prev['source']} 像素相同",
+                  flush=True)
+            skipped_dup += 1
+            continue
+        row = _process_one(src["img"], src["label"], out / src["split"], cfg,
+                           f"{src['batch']}_{src['img'].stem}",
+                           {"batch": src["batch"], "split": src["split"],
+                            "img_sig": list(src["img_sig"]),
+                            "label_sig": list(src["label_sig"])},
+                           img=img, digest=digest)
+        del img
+        hashes[digest] = row
+        live[key] = row
+        parts[src["split"]].append(row)
+        processed += 1
+    summary = {}
+    for split in ("train", "val"):            # 先查正样本, 再清理与写盘
+        part = parts[split]
+        if not any(r["foreground"] for r in part):
+            raise ValueError(f"{split} 没有正样本")
+        summary[split] = {"images": len(part),
+                          "empty": sum(r["foreground"] == 0 for r in part)}
+    for key, row in by_key.items():           # 孤儿清理
+        if key not in live:
+            for f in _cache_files(out, row):
+                f.unlink(missing_ok=True)
+    for split in ("train", "val"):
+        (out / split).mkdir(parents=True, exist_ok=True)
+        _write_json(out / split / "index.json",
+                    {"size": cfg["size"], "fill": cfg["fill"], "rows": parts[split]})
+    _write_json(out / "summary.json", summary)
+    if processed or skipped_dup:
+        print(f"处理 {processed}，跳过重复 {skipped_dup}", flush=True)
     return {"out": str(out), **summary}

@@ -1,4 +1,5 @@
 import json
+import shutil
 
 import cv2 as cv
 import numpy as np
@@ -13,11 +14,7 @@ from segformer.config import load_yaml
 @pytest.fixture
 def dataset(tmp_path):
     root = tmp_path / "原始数据"
-    for split, name, level in [("train", "甲", 40), ("val", "乙", 60)]:
-        data.write(root/"images"/split/(name+".png"), np.full((50, 100), level, np.uint8))
-        folder = root/"labels"/split
-        folder.mkdir(parents=True)
-        (folder/(name+".txt")).write_text("0 0.1 0.1 0.9 0.1 0.9 0.9 0.1 0.9")
+    _batch(root, "one", [("甲", 40)], [("乙", 60)])
     cfg = load_yaml("configs/segformer/segmentation.yaml")
     cfg["size"] = 128
     (root/"cfg.yaml").write_text(yaml.safe_dump(cfg))
@@ -26,8 +23,8 @@ def dataset(tmp_path):
 
 def test_root_without_test_split(dataset):
     root, _ = dataset
-    data.write(root/"images/train/empty.png", np.zeros((50, 100), np.uint8))
-    (root/"labels/train/empty.txt").touch()
+    data.write(root/"one/images/train/empty.png", np.zeros((50, 100), np.uint8))
+    (root/"one/labels/train/empty.txt").touch()
     args = ["prepare", "--root", str(root), "--config", str(root/"cfg.yaml")]
     main(args)
     out = root/"cache"
@@ -35,19 +32,20 @@ def test_root_without_test_split(dataset):
     assert report == {"train": {"images": 2, "empty": 1}, "val": {"images": 1, "empty": 0}}
     for split, name in [("train", "甲"), ("val", "乙")]:
         assert (out/split/"index.json").is_file()
-        mask = data.read(out/split/"masks"/(name+".png"))
+        mask = data.read(out/split/"masks"/("one_"+name+".png"))
         assert set(np.unique(mask)) == {0, 1, 255}
-        vis = cv.imdecode(np.fromfile(out/split/"previews"/(name+".jpg"), np.uint8), cv.IMREAD_COLOR)
+        vis = cv.imdecode(np.fromfile(out/split/"previews"/("one_"+name+".jpg"), np.uint8), cv.IMREAD_COLOR)
         assert vis.shape == (64, 128, 3) and vis[32, 64, 1] > vis[32, 64, 0]
-    with pytest.raises(FileExistsError):
-        main(args)
+    before = (out/"train/index.json").read_text()
+    main(args)
+    assert (out/"train/index.json").read_text() == before  # 无变化 → 全跳过
 
 
-@pytest.mark.parametrize("issue", ["缺少标注", "缺少对应图片", "同名", "像素相同", "检测框"])
+@pytest.mark.parametrize("issue", ["缺少标注", "缺少对应图片", "同名", "检测框"])
 def test_invalid_split_never_publishes_cache(dataset, issue):
     root, cfg = dataset
-    image = root/"images/val/乙.png"
-    label = root/"labels/val/乙.txt"
+    image = root/"one/images/val/乙.png"
+    label = root/"one/labels/val/乙.txt"
     if issue == "缺少标注":
         label.unlink()
     elif issue == "缺少对应图片":
@@ -55,20 +53,16 @@ def test_invalid_split_never_publishes_cache(dataset, issue):
     elif issue == "同名":
         image.rename(image.with_name("甲.png"))
         label.rename(label.with_name("甲.txt"))
-    elif issue == "像素相同":
-        data.write(image.with_suffix(".bmp"), data.read(root/"images/train/甲.png"))
-        image.unlink()
     else:
         label.write_text("0 0.4 0.4 0.2 0.2")
     with pytest.raises(ValueError, match=issue):
         data.prepare_dataset(root, root/"cache", cfg)
     assert not (root/"cache").exists()
-    assert not list(root.glob(".prepare-*"))
 
 
 def test_single_split_cli(dataset):
     root, _ = dataset
-    main(["prepare", "--images", str(root/"images/train"), "--labels", str(root/"labels/train"),
+    main(["prepare", "--images", str(root/"one/images/train"), "--labels", str(root/"one/labels/train"),
           "--out", str(root/"single"), "--config", str(root/"cfg.yaml")])
     assert (root/"single/index.json").is_file()
 
@@ -126,6 +120,12 @@ def test_scan_batches_collects_and_validates(tmp_path):
     _batch(root, "three", [("甲", 99)], None)
     src = data._scan(root, tmp_path/"cache")
     assert {s["batch"] for s in src if s["img"].stem == "甲" and s["split"] == "train"} == {"one", "three"}
+    _batch(root, "a", [("b_c", 10)], None)      # a/b_c 与 a_b/c 缓存名同为 a_b_c
+    _batch(root, "a_b", [("c", 20)], None)
+    with pytest.raises(ValueError, match="缓存文件名冲突"):
+        data._scan(root, tmp_path/"cache")
+    shutil.rmtree(root/"a")
+    shutil.rmtree(root/"a_b")
     (root/"four/images/train").mkdir(parents=True)
     (root/"four/labels/train").mkdir(parents=True)
     (root/"five/images/train").mkdir(parents=True)
@@ -170,3 +170,98 @@ def test_cache_index_merges_splits(tmp_path):
     (out/"val/index.json").write_text("[]")
     with pytest.raises(ValueError, match="旧版"):
         data._cache_index(out, cfg)
+
+
+def _cfg128():
+    cfg = load_yaml("configs/segformer/segmentation.yaml")
+    cfg["size"] = 128
+    return cfg
+
+
+def test_incremental_skip_reprocess_and_heal(tmp_path):
+    root, cfg = tmp_path/"数据", _cfg128()
+    _batch(root, "one", [("甲", 40)], [("乙", 60)])
+    out = root/"cache"
+    data.prepare_dataset(root, out, cfg)
+    row = json.loads((out/"train/index.json").read_text())["rows"][0]
+    assert row["batch"] == "one" and row["name"] == "one_甲.png" and row["sha256"]
+    png = out/"train/images/one_甲.png"
+    assert (out/"train/masks/one_甲.png").is_file()
+    stamp0 = png.stat().st_mtime_ns
+    mask0 = data.read(out/"train/masks/one_甲.png")
+
+    data.prepare_dataset(root, out, cfg)          # 无变化
+    assert png.stat().st_mtime_ns == stamp0
+
+    (root/"one/labels/train/甲.txt").write_text("0 0.2 0.2 0.8 0.2 0.8 0.8 0.2 0.8")
+    data.prepare_dataset(root, out, cfg)          # 标注变更 → 重处理
+    mask = data.read(out/"train/masks/one_甲.png")
+    assert mask[64, 64] == 1                       # 中心仍在前景
+    assert mask[51, 19] == 0 and mask0[51, 19] == 1  # 旧多边形角点被收缩掉
+
+    (out/"train/masks/one_甲.png").unlink()        # heal: cache 文件缺失 → 补
+    data.prepare_dataset(root, out, cfg)
+    assert (out/"train/masks/one_甲.png").is_file()
+
+
+def test_duplicate_pixels_skipped_with_warning(tmp_path, capsys):
+    root, cfg = tmp_path/"数据", _cfg128()
+    _batch(root, "one", [("甲", 40)], [("乙", 60)])  # 空 split 按设计报"没有正样本", 故配 val 正样本
+    _batch(root, "two", [("丙", 50)], None)
+    data.write(root/"two/images/train/丁.png", np.full((50, 100), 40, np.uint8))
+    (root/"two/labels/train/丁.txt").write_text("0 0.1 0.1 0.9 0.1 0.9 0.9 0.1 0.9")
+    out = root/"cache"
+    r = data.prepare_dataset(root, out, cfg)
+    names = {row["name"] for row in json.loads((out/"train/index.json").read_text())["rows"]}
+    assert names == {"one_甲.png", "two_丙.png"}     # 丁 与 甲 像素相同 → 跳过
+    assert "跳过重复" in capsys.readouterr().out
+    assert r["train"]["images"] == 2
+
+
+def test_same_stem_across_batches_coexists(tmp_path):
+    root, cfg = tmp_path/"数据", _cfg128()
+    _batch(root, "one", [("甲", 40)], [("乙", 60)])  # 空 split 按设计报"没有正样本", 故配 val 正样本
+    _batch(root, "two", [("甲", 200)], None)        # 同名不同像素
+    out = root/"cache"
+    r = data.prepare_dataset(root, out, cfg)
+    names = {row["name"] for row in json.loads((out/"train/index.json").read_text())["rows"]}
+    assert names == {"one_甲.png", "two_甲.png"}
+    assert r["train"]["images"] == 2
+
+
+def test_batch_removal_cleans_cache(tmp_path):
+    root, cfg = tmp_path/"数据", _cfg128()
+    _batch(root, "one", [("甲", 40)], [("乙", 60)])
+    _batch(root, "two", [("丙", 50)], None)
+    out = root/"cache"
+    data.prepare_dataset(root, out, cfg)
+    assert (out/"train/images/two_丙.png").is_file()
+    shutil.rmtree(root/"two")
+    data.prepare_dataset(root, out, cfg)
+    assert not (out/"train/images/two_丙.png").exists()
+    rows = json.loads((out/"train/index.json").read_text())["rows"]
+    assert {r["batch"] for r in rows} == {"one"}
+
+
+def test_invalid_scan_never_creates_cache(tmp_path):
+    root, cfg = tmp_path/"数据", _cfg128()
+    _batch(root, "one", [("甲", 40)], [("乙", 60)])
+    (root/"one/labels/train/甲.txt").write_text("0 0.5 0.5 1 1")  # 检测框
+    with pytest.raises(ValueError, match="检测框"):
+        data.prepare_dataset(root, root/"cache", cfg)
+    assert not (root/"cache").exists()
+
+
+def test_batch_rename_rebuilds(tmp_path):
+    root, cfg = tmp_path/"数据", _cfg128()
+    _batch(root, "one", [("甲", 40)], [("乙", 60)])
+    out = root/"cache"
+    data.prepare_dataset(root, out, cfg)
+    (root/"one").rename(root/"two")   # 批次改名, 文件 mtime 不变
+    data.prepare_dataset(root, out, cfg)
+    rows = json.loads((out/"train/index.json").read_text())["rows"]
+    assert [r["name"] for r in rows] == ["two_甲.png"]
+    assert (out/"train/images/two_甲.png").is_file()
+    assert not (out/"train/images/one_甲.png").exists()
+    r2 = data.prepare_dataset(root, out, cfg)   # 再跑一遍: 稳定, 无重复跳过
+    assert r2["train"]["images"] == 1

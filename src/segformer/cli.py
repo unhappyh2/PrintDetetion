@@ -14,7 +14,8 @@ def main(argv=None):
                        help="新输出路径，整套准备时默认放在数据根目录下的 cache/")
         if name == "prepare":
             source = p.add_mutually_exclusive_group(required=True)
-            source.add_argument("--root", type=Path, help="包含 images/{train,val} 与 labels/{train,val} 的目录")
+            source.add_argument("--root", type=Path,
+                                help="批次根目录: 每个子目录 (批次) 含 images/{train,val} 与 labels/{train,val}；cache 默认放根目录 cache/，已存在则增量更新")
             source.add_argument("--images", type=Path, help="仅处理单组图片，须提供 --labels 和 --out")
             p.add_argument("--labels", type=Path)
         if name == "infer":
