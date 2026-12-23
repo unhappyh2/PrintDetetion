@@ -71,3 +71,15 @@ def test_single_split_cli(dataset):
     main(["prepare", "--images", str(root/"images/train"), "--labels", str(root/"labels/train"),
           "--out", str(root/"single"), "--config", str(root/"cfg.yaml")])
     assert (root/"single/index.json").is_file()
+
+
+def test_reference_validates_without_shape(tmp_path):
+    p = tmp_path/"a.txt"
+    p.write_text("0 0.1 0.1 0.9 0.1 0.9 0.9 0.1 0.9")
+    assert data.reference(p, None) is None
+    p.write_text("0 0.4 0.4 0.2 0.2")
+    with pytest.raises(ValueError, match="检测框"):
+        data.reference(p, None)
+    p.write_text("0 0.5 0.5 0.6 0.5 0.7 0.5")
+    with pytest.raises(ValueError, match="面积为零"):
+        data.reference(p, None)

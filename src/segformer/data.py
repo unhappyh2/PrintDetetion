@@ -40,9 +40,11 @@ def write(path, img):
 
 
 def reference(path, shape):
-    """A deliberately empty file means empty belt. Missing files are errors."""
-    h, w = shape
-    mask = np.zeros(shape, np.uint8)
+    """A deliberately empty file means empty belt. Missing files are errors.
+
+    shape=None 只校验标注文本 (扫描期预校验), 不生成 mask。
+    """
+    mask = np.zeros(shape, np.uint8) if shape is not None else None
     for i, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         fields = line.split()
         if not fields:
@@ -57,10 +59,15 @@ def reference(path, shape):
             raise ValueError(f"{path}:{i} 坐标格式错误") from exc
         if not np.all((xy >= 0) & (xy <= 1)):
             raise ValueError(f"{path}:{i} 坐标必须在 [0,1]")
-        pts = np.minimum(np.rint(xy * [w, h]), [w-1, h-1]).astype(np.int32)
-        if cv.contourArea(pts) == 0:
+        if shape is None:
+            area_pts = xy.astype(np.float32)
+        else:
+            h, w = shape
+            area_pts = np.minimum(np.rint(xy * [w, h]), [w-1, h-1]).astype(np.int32)
+        if cv.contourArea(area_pts) == 0:
             raise ValueError(f"{path}:{i} 多边形面积为零")
-        cv.fillPoly(mask, [pts], 1)
+        if shape is not None:
+            cv.fillPoly(mask, [area_pts], 1)
     return mask
 
 
