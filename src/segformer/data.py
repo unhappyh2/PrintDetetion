@@ -193,6 +193,33 @@ def _scan(root, out):
     return sources
 
 
+def _cache_index(out, cfg):
+    """Load existing v2 indexes (both splits), or None when absent.
+
+    Raises on legacy rows or size/fill mismatch.
+    """
+    out = Path(out)
+    rows = []
+    seen = {}
+    for split in ("train", "val"):
+        path = out / split / "index.json"
+        if not path.is_file():
+            continue
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        part = meta.get("rows") if isinstance(meta, dict) else None
+        if not isinstance(part, list) or any(not isinstance(r, dict) or "batch" not in r
+                                             for r in part):
+            raise ValueError(f"{out}: 旧版 cache 缺少批次信息，请换新 --out 或删除后重建")
+        for k in ("size", "fill"):
+            if meta.get(k) != cfg[k]:
+                raise ValueError(f"{out}: size/fill 与当前配置不一致，请换新 --out")
+        rows.extend(part)
+        seen[split] = meta
+    if not seen:
+        return None
+    return {"size": cfg["size"], "fill": cfg["fill"], "rows": rows}
+
+
 def prepare_dataset(root, out, cfg):
     """Preserve the supplied splits. Publish both together only after validation."""
     if out.exists():

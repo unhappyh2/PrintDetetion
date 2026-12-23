@@ -133,3 +133,40 @@ def test_scan_batches_collects_and_validates(tmp_path):
     with pytest.raises(ValueError) as ei:
         data._scan(root, tmp_path/"cache")
     assert "图片为空" in str(ei.value) and "缺少标注" in str(ei.value)
+
+
+def _write_index(out, split, rows, size=128, fill=114, batched=True):
+    d = out/split
+    d.mkdir(parents=True, exist_ok=True)
+    out_rows = [dict(r, batch=r.get("batch", "one")) for r in rows] if batched else rows
+    (d/"index.json").write_text(json.dumps(dict(size=size, fill=fill, rows=out_rows), indent=2))
+
+
+def test_cache_index_schema_guard(tmp_path):
+    out = tmp_path/"cache"
+    cfg = load_yaml("configs/segformer/segmentation.yaml")
+    cfg["size"] = 128
+    _write_index(out, "train", [{"name": "a.png", "source": "a.png"}], batched=False)
+    with pytest.raises(ValueError, match="旧版"):
+        data._cache_index(out, cfg)
+    for key, bad in (("size", 64), ("fill", 0)):
+        _write_index(out, "train", [{"name": "a.png"}], **{key: bad})
+        with pytest.raises(ValueError, match="不一致"):
+            data._cache_index(out, cfg)
+    _write_index(out, "train", [{"name": "a.png"}])
+    assert data._cache_index(out, cfg)["rows"][0]["name"] == "a.png"
+    assert data._cache_index(tmp_path/"空", cfg) is None
+
+
+def test_cache_index_merges_splits(tmp_path):
+    out = tmp_path/"cache"
+    cfg = load_yaml("configs/segformer/segmentation.yaml")
+    cfg["size"] = 128
+    _write_index(out, "train", [{"name": "a.png"}])
+    assert data._cache_index(out, cfg)["rows"] == [{"name": "a.png", "batch": "one"}]
+    _write_index(out, "val", [{"name": "b.png", "batch": "two"}])
+    rows = data._cache_index(out, cfg)["rows"]
+    assert rows == [{"name": "a.png", "batch": "one"}, {"name": "b.png", "batch": "two"}]
+    (out/"val/index.json").write_text("[]")
+    with pytest.raises(ValueError, match="旧版"):
+        data._cache_index(out, cfg)
