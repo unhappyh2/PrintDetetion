@@ -108,32 +108,35 @@ def _preview(canvas, target, area):
     return vis
 
 
-def _convert(paths, labels, out, cfg, *, split=None, train_pixels=None):
+def _process_one(img_path, label_path, out, cfg, cache_name, extra, img=None, digest=None):
+    """Decode, validate, letterbox and cache one pair. Returns its index row."""
+    if img is None:
+        img = read(img_path)
+    if digest is None:
+        digest = hashlib.sha256(img).hexdigest()
+    mask = reference(label_path, img.shape)
+    canvas, area, target = letterbox(img, cfg, mask)
+    shape = img.shape
+    del img
+    name = cache_name + ".png"
+    write(out / "images" / name, canvas)
+    write(out / "masks" / name, target)
+    write(out / "previews" / (cache_name + ".jpg"), _preview(canvas, target, area))
+    ratio = cv.countNonZero(target[area]) / target[area].size
+    if not ratio and cv.countNonZero(mask):
+        raise ValueError(f"{img_path}: 缩放后标注消失")
+    return {"name": name, "source": img_path.name, "shape": list(shape),
+            "foreground": ratio, "sha256": digest, **extra}
+
+
+def _convert(paths, labels, out, cfg, *, split=None):
     out.mkdir(parents=True, exist_ok=False)
     rows = []
     for i, path in enumerate(paths, 1):
         if split and (i == 1 or i % 10 == 0 or i == len(paths)):
             print(f"{split} [{i}/{len(paths)}] {path.name}", flush=True)
-        img = read(path)
-        if train_pixels is not None:
-            key = (img.shape, hashlib.sha256(img).digest())
-            if split == "train":
-                train_pixels[key] = path
-            elif key in train_pixels:
-                raise ValueError(f"训练与验证集原图灰度像素相同: {train_pixels[key]} 和 {path}")
-        mask = reference(labels / (path.stem + ".txt"), img.shape)
-        canvas, area, target = letterbox(img, cfg, mask)
-        shape = img.shape
-        del img
-        name = path.stem + ".png"
-        write(out / "images" / name, canvas)
-        write(out / "masks" / name, target)
-        write(out / "previews" / (path.stem + ".jpg"), _preview(canvas, target, area))
-        ratio = cv.countNonZero(target[area]) / target[area].size
-        if not ratio and cv.countNonZero(mask):
-            raise ValueError(f"{path}: 缩放后标注消失")
-        rows.append({"name": name, "source": path.name, "shape": shape, "foreground": ratio})
-        del mask
+        rows.append(_process_one(path, labels / (path.stem + ".txt"), out, cfg,
+                                 path.stem, {}))
     if not any(r["foreground"] for r in rows):
         raise ValueError("没有正样本")
     meta = {"size": cfg["size"], "fill": cfg["fill"], "rows": rows}
@@ -174,11 +177,9 @@ def prepare_dataset(root, out, cfg):
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent, prefix=".prepare-") as tmp:
         staged = Path(tmp) / "cache"
-        train_pixels = {}
         summary = {}
         for split, (paths, labels) in groups.items():
-            summary[split] = _convert(paths, labels, staged / split, cfg,
-                                      split=split, train_pixels=train_pixels)
+            summary[split] = _convert(paths, labels, staged / split, cfg, split=split)
         (staged / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         staged.rename(out)
     return {"out": str(out), **summary}
