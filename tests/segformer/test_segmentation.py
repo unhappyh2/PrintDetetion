@@ -20,7 +20,7 @@ def cfg():
     return c
 
 
-def test_convert_yolo(tmp_path, cfg):
+def test_convert_polygons(tmp_path, cfg):
     im, lab = tmp_path/"原图", tmp_path/"标注"
     lab.mkdir()
     data.write(im/"样本.png", np.full((40, 80), 210, np.uint8))

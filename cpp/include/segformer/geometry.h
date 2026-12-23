@@ -3,9 +3,16 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
-#include "../roi_detector.h"
 
 namespace roi {
+// 轴对齐矩形, 像素坐标。
+struct Rect {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+};
+
 // Input rect in unpadded segmentation map, half-open. Default rounding: ties to even.
 inline std::optional<Rect> restore_segment(Rect box, int map_w, int map_h,
                                            int width, int height, int inset) {

@@ -1,9 +1,0 @@
-model: models/yolo/pretrained/yolov8n.pt
-imgsz: 2048  # 须与 configs/yolo/verify.json 的 imgsz 保持一致 (训练=导出=验证)
-epochs: 1   # CPU 冒烟用; 正式训练用 configs/yolo/train.yaml
-batch: 4
-patience: 30
-mosaic: 0.0  # 与 train.yaml 保持一致
-device: auto
-project: models/yolo
-name: train

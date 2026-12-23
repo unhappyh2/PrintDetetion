@@ -13,7 +13,7 @@ roi_detector_poc/
 ├── scripts/                 # Python 数据转换、模型训练、ONNX 导出与坐标对齐验证
 ├── models/                  # 训练权重 (.pt)、ONNX 模型与 TensorRT engine 文件
 ├── config/                  # 运行参数配置 (JSON/INI: 引擎路径、阈值、外扩比例、门禁范围)
-├── include/                 # 纯 C++ 核心库对外头文件 (如 roi_detector.h，不依赖 Qt)
+├── include/                 # 纯 C++ 核心库对外头文件 (如 segformer/product_segmenter.h，不依赖 Qt)
 ├── src/                     # 核心库实现 (预处理、TensorRT 推理、反算、门禁、传统兜底、Mask)
 └── app/                     # 独立命令行调试入口 (main.cpp: 批量读图、耗时统计、保存可视化与 Mask)
 ```

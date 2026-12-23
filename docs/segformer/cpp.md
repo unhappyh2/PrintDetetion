@@ -61,7 +61,7 @@ copy /-Y "%W%\pipeline.json" "%MODEL%\pipeline.json"
 ".venv\Scripts\python.exe" scripts\segformer\compare.py "%RESULT%\torch-win" "%RESULT%\python-win" "%RESULT%\cpp-win"
 ```
 
-没有标注只能确认各端一致。检查漏背景和每边内缩量时，请给 infer 追加 --labels 并传入对应 YOLO 多边形目录，检查 fp、inward_px、passed。网络置信度不能代替这项验收。
+没有标注只能确认各端一致。检查漏背景和每边内缩量时，请给 infer 追加 --labels 并传入对应多边形标注目录，检查 fp、inward_px、passed。网络置信度不能代替这项验收。
 
 ## 4. Qt 集成约定
 

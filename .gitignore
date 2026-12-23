@@ -14,12 +14,14 @@ __pycache__/
 /cpp/build*/
 cmake-build-*/
 .vs/
+.vscode/
 *.zip
 
 # Data & model artifacts (大文件不进 git)
 models/*
 !models/.gitkeep
 datasets/*
+/bad_example/
 !datasets/.gitkeep
 outputs/*
 !outputs/.gitkeep
@@ -30,12 +32,8 @@ outputs/*
 *.pt
 *.pth
 
-# ultralytics 产物
-runs/
-
 # 生成物: 含机器绝对路径, 勿提交
 configs/dataset.yaml
-configs/yolo/dataset.yaml
 
 # macOS
 .DS_Store

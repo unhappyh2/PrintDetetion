@@ -1,4 +1,4 @@
-"""YOLO polygon -> full-resolution reference and letterboxed training pairs."""
+"""Polygon annotations -> full-resolution reference and letterboxed training pairs."""
 import hashlib
 import json
 from pathlib import Path
@@ -48,7 +48,7 @@ def reference(path, shape):
         if not fields:
             continue
         if len(fields) == 5:
-            raise ValueError(f"{path}:{i} 是检测框，需要 YOLO 分割多边形")
+            raise ValueError(f"{path}:{i} 是检测框，需要分割多边形")
         if fields[0] != "0" or len(fields) < 7 or len(fields) % 2 == 0:
             raise ValueError(f"{path}:{i} 需要类别 0 和至少三个坐标对")
         try:
