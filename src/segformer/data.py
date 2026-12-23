@@ -148,6 +148,51 @@ def prepare(folder, labels, out, cfg):
     return _convert(images(folder), labels, out, cfg)
 
 
+def _scan(root, out):
+    """Collect every batch source with stat signatures. Aggregated errors only."""
+    issues, sources, seen = [], [], {}
+    batches = sorted(p for p in Path(root).iterdir() if p.is_dir()
+                     and not p.name.startswith(".")
+                     and p.resolve() != Path(out).resolve())
+    for batch in batches:
+        for split in ("train", "val"):
+            img_dir, lab_dir = batch / "images" / split, batch / "labels" / split
+            if not img_dir.is_dir():
+                continue
+            try:
+                paths = images(img_dir)
+            except ValueError as exc:
+                issues.append(str(exc))
+                continue
+            stems = {p.stem.casefold() for p in paths}
+            if lab_dir.is_dir():
+                for label in sorted(lab_dir.glob("*.txt")):
+                    if label.stem.casefold() not in stems and label.name.lower() != "classes.txt":
+                        issues.append(f"缺少对应图片 {label}")
+            for path in paths:
+                label = lab_dir / (path.stem + ".txt")
+                if not label.is_file():
+                    issues.append(f"缺少标注 {label}")
+                    continue
+                key = path.stem.casefold()
+                if key in seen and seen[key][1] != split:
+                    issues.append(f"训练与验证集同名: {path.stem} 同时在 "
+                                  f"{seen[key][1]}({seen[key][0]}) 和 {split}({batch.name})")
+                seen[key] = (batch.name, split)
+                try:
+                    reference(label, None)
+                except ValueError as exc:
+                    issues.append(str(exc))
+                    continue
+                st, lst = path.stat(), label.stat()
+                sources.append({"batch": batch.name, "split": split, "img": path,
+                                "label": label, "img_sig": (st.st_mtime_ns, st.st_size),
+                                "label_sig": (lst.st_mtime_ns, lst.st_size)})
+    if issues:
+        raise ValueError("\n".join(issues))
+    return sources
+
+
 def prepare_dataset(root, out, cfg):
     """Preserve the supplied splits. Publish both together only after validation."""
     if out.exists():

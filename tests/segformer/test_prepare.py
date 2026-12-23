@@ -83,3 +83,53 @@ def test_reference_validates_without_shape(tmp_path):
     p.write_text("0 0.5 0.5 0.6 0.5 0.7 0.5")
     with pytest.raises(ValueError, match="面积为零"):
         data.reference(p, None)
+
+
+def _batch(root, name, train, val):
+    """train/val: (文件名, 灰度值) 列表; None 跳过该 split。"""
+    for split, items in (("train", train), ("val", val)):
+        if items is None:
+            continue
+        for fn, level in items:
+            data.write(root/name/"images"/split/(fn+".png"),
+                       np.full((50, 100), level, np.uint8))
+            (root/name/"labels"/split).mkdir(parents=True, exist_ok=True)
+            (root/name/"labels"/split/(fn+".txt")).write_text(
+                "0 0.1 0.1 0.9 0.1 0.9 0.9 0.1 0.9")
+
+
+def test_scan_batches_collects_and_validates(tmp_path):
+    root = tmp_path/"数据"
+    _batch(root, "one", [("甲", 40)], [("乙", 60)])
+    _batch(root, "two", [("丙", 50)], None)
+    src = data._scan(root, tmp_path/"cache")
+    assert {(s["batch"], s["split"], s["img"].stem) for s in src} == {
+        ("one", "train", "甲"), ("one", "val", "乙"), ("two", "train", "丙")}
+    assert all(s["img_sig"][1] > 0 and s["label_sig"][1] > 0 for s in src)
+    (root/"two/labels/train/丙.txt").unlink()
+    with pytest.raises(ValueError, match="缺少标注"):
+        data._scan(root, tmp_path/"cache")
+    (root/"two/labels/train/丙.txt").write_text("0 0.1 0.1 0.9 0.1 0.9 0.9 0.1 0.9")
+    (root/"one/labels/val/多余.txt").touch()
+    with pytest.raises(ValueError, match="缺少对应图片"):
+        data._scan(root, tmp_path/"cache")
+    (root/"one/labels/val/多余.txt").unlink()
+    data.write(root/"two/images/val/甲.png", np.full((50, 100), 40, np.uint8))
+    (root/"two/labels/val").mkdir(parents=True, exist_ok=True)
+    (root/"two/labels/val/甲.txt").write_text("0 0.1 0.1 0.9 0.1 0.9 0.9 0.1 0.9")
+    with pytest.raises(ValueError, match="同名"):
+        data._scan(root, tmp_path/"cache")
+    (root/"two/images/val/甲.png").unlink()
+    (root/"two/labels/val/甲.txt").unlink()
+    (root/"two/images/val").rmdir()
+    (root/"two/labels/val").rmdir()
+    _batch(root, "three", [("甲", 99)], None)
+    src = data._scan(root, tmp_path/"cache")
+    assert {s["batch"] for s in src if s["img"].stem == "甲" and s["split"] == "train"} == {"one", "three"}
+    (root/"four/images/train").mkdir(parents=True)
+    (root/"four/labels/train").mkdir(parents=True)
+    (root/"five/images/train").mkdir(parents=True)
+    (root/"five/images/train/晚.png").write_bytes(b"")
+    with pytest.raises(ValueError) as ei:
+        data._scan(root, tmp_path/"cache")
+    assert "图片为空" in str(ei.value) and "缺少标注" in str(ei.value)
