@@ -55,8 +55,16 @@ def show_epoch(row, patience, remaining):
     memory = row["peak_gpu_gib"]
     peak = f"  |  峰值显存 {memory:.2f} GiB" if memory is not None else ""
     eta = f"  |  预计剩余 {duration(remaining)}" if remaining > 0 else ""
+    label = "初始权重基线" if row["epoch"] == 0 else f"Loss {row['loss']:.5f}"
+    if "val_score" in row:
+        print(f"  {label}  |  验证 IoU {row['val_mean_iou']:.3%}  |  召回 {row['val_recall']:.3%}"
+              f"  |  超容差 {row['val_overflow_images']} 张 / {row['val_overflow_pixels']} 像素",
+              flush=True)
+        label, best = f"容差 Tversky {row['val_score']:.4%}", row["best_score"]
+    else:
+        label += f"  |  验证 IoU {row['val_mean_iou']:.2%}"
     print(
-        f"  Loss {row['loss']:.5f}  |  验证 IoU {row['val_mean_iou']:.2%}"
+        f"  {label}"
         f"  |  最佳 {best:.2%} (第 {best_epoch} 轮)\n"
         f"  {status}  |  用时 {duration(row['seconds'])}{peak}{eta}",
         flush=True,

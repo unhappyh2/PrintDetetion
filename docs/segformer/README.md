@@ -86,6 +86,44 @@ datasets/segformer/
 
 ## 3. Windows 训练入口
 
+### V2 从 b2-05 微调
+
+在项目根目录运行。沿用已有环境，确认模型目录内包含 config.json 和 model.safetensors。路径不同时修改 segmentation_v2.yaml 第一行的 model。不要覆盖原始权重。
+
+如果原缓存的 size 为 1536、fill 为 114，且两个 index.json 的每个样本都带 shape，直接使用下面的命令。
+
+```cmd
+set "HF_HUB_OFFLINE=1"
+set "CFG=configs\segformer\segmentation_v2.yaml"
+set "CACHE=datasets\segformer\cache"
+".venv\Scripts\python.exe" scripts\segformer\run.py train --config "%CFG%" --data "%CACHE%" --out "models\segformer\b2-v2"
+```
+
+如果缓存尺寸不同、缺少 shape 或更新过标注，用以下命令生成新缓存并训练。输出目录已存在时请换新名称。
+
+```cmd
+set "HF_HUB_OFFLINE=1"
+set "CFG=configs\segformer\segmentation_v2.yaml"
+set "CACHE=datasets\segformer\cache-v2-1536"
+".venv\Scripts\python.exe" scripts\segformer\run.py prepare --config "%CFG%" --root "datasets\segformer" --out "%CACHE%"
+".venv\Scripts\python.exe" scripts\segformer\run.py train --config "%CFG%" --data "%CACHE%" --out "models\segformer\b2-v2"
+```
+
+- V2 从本地二分类模型完整加载权重。输入 1536，batch 1，最多 50 轮，早停 20 轮。网络结构和推理接口不变。
+- 损失为加权交叉熵加加权 Tversky，FP 系数 0.6，FN 系数 0.4。按原图尺寸折算到缓存掩膜，标注外侧 50 px 内权重 0.3，再往外到 120 px 权重 4，内侧 50 px 权重 2，其他区域权重 1，补边忽略。该容差用于降低白边标注偏差的影响，不能推断真实物理边界。
+- 第 0 轮只验证初始权重，history.jsonl 的 loss 为 null。每轮直接评估网络分类结果，跳过矩形拟合、兜底和内缩。val_mean_iou 是对原标注的平均前景 IoU，val_recall 为全验证集标注前景召回率。val_overflow_images 和 val_overflow_pixels 分别统计超过外侧容差的图数和像素数，像素以缓存分辨率计。
+- best 和早停优先看 val_score，即逐图 Tversky 的均值。仅忽略外侧容差范围内的误检，保留全部漏选惩罚。同分时选原始 IoU 较高的一轮。best_val_mean_iou 记录所选轮的 IoU。如果微调无提升，best 保留第 0 轮，last 为最后一次微调结果。
+
+训练后用同一份 V2 配置分别验收两套权重。以下命令输出最终矩形，保留原有异常兜底，内缩为 0。原图报告中的 fp 仍按标注严格计算，白边也可能计入。建议另外复核 8.bmp 等未参与训练的样本。
+
+```cmd
+set "CFG=configs\segformer\segmentation_v2.yaml"
+".venv\Scripts\python.exe" scripts\segformer\run.py infer --config "%CFG%" --weights "models\segformer\b2-05\best" --images "datasets\segformer\images\val" --labels "datasets\segformer\labels\val" --out "outputs\segformer\b2-05-no-inset"
+".venv\Scripts\python.exe" scripts\segformer\run.py infer --config "%CFG%" --weights "models\segformer\b2-v2\best" --images "datasets\segformer\images\val" --labels "datasets\segformer\labels\val" --out "outputs\segformer\b2-v2-val"
+```
+
+### V1 从 MIT-B2 训练
+
 服务器仅允许镜像访问，请先将 MIT-B2 的完整预训练模型目录（含 config.json 和权重）放到本地，在 `configs\segformer\segmentation.yaml` 中把 `model` 改为本地路径，例如 `D:/PrintDetetion/models/segformer/mit-b2`。以下命令启用离线加载，再启动训练。已有同名输出目录时，请为本次训练另选名称，并同步调整后续权重路径。
 
 ```cmd
@@ -95,7 +133,7 @@ set "HF_HUB_OFFLINE=1"
 
 四个子命令均支持 `--config` 指定另一份配置。训练仅加载预训练编码器，二分类解码头随机初始化。部署前核对权重和代码的授权条款。
 
-默认 2048、batch 1、累积 4、CUDA AMP、交叉熵加前景 Dice，最多 100 轮、早停 20 轮。CUDA 显存峰值尚未实测。若显存不足，尝试将 size 改为 1536 或 1024，重新准备两组缓存并换输出目录。切换 B3 可修改 model 为 nvidia/mit-b3。
+V1 配置为 2048、batch 8、累积 4、CUDA AMP、交叉熵加前景 Dice，最多 100 轮、早停 20 轮。CUDA 显存峰值尚未实测。若显存不足，先降低 batch，再尝试将 size 改为 1536 或 1024，更换尺寸后需重新准备两组缓存并换输出目录。切换 B3 可修改 model 为 nvidia/mit-b3。
 
 ### 训练进度与记录
 
@@ -114,7 +152,7 @@ set "HF_HUB_OFFLINE=1"
 - 终端不显示进度条时，追加 `--progress always`。重定向到文件时，auto 模式按阶段约每 25% 输出一行。追加 `--progress off` 可关闭批次进度，保留每轮摘要。
 - 峰值显存只在 CUDA 设备上显示，指当轮 PyTorch 张量分配峰值。连续未提升次数达到 patience 时会提示早停。
 
-history.jsonl 保留每轮损失和验证集平均前景 IoU，并记录耗时、峰值显存、最佳轮次、最佳 IoU 和连续未提升次数。best 和 last 是可加载的模型目录，不含优化器状态。best 按网络原始验证 IoU 选择，背景泄漏须另做原图验收。
+history.jsonl 保留每轮损失和验证集平均前景 IoU，并记录耗时、峰值显存、最佳轮次、所选轮的 IoU 和连续未提升次数。best 和 last 是可加载的模型目录，不含优化器状态。V1 按网络原始验证 IoU 选择 best，V2 按上面的容差评分选择。背景泄漏须另做原图验收。
 
 ## 4. 原图验收
 

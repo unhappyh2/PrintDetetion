@@ -24,3 +24,11 @@ def check(cfg):
     for key in ("epochs", "batch", "accumulate", "patience"):
         if not isinstance(cfg[key], int) or cfg[key] < 1:
             raise ValueError(f"{key} 必须为正整数")
+    if "boundary" in cfg:
+        b = cfg["boundary"]
+        keys = ("tolerance_px", "outer_px", "inside_px", "tolerance_weight",
+                "outer_weight", "inside_weight", "fp")
+        if not (isinstance(b, dict) and all(type(b.get(k)) in (int, float) and
+                0 < b[k] < float("inf") for k in keys) and
+                b["outer_px"] > b["tolerance_px"] and b["fp"] < 1):
+            raise ValueError("boundary 距离和权重必须为正数，outer_px 须大于 tolerance_px，fp 须小于 1")

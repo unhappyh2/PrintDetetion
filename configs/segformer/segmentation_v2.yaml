@@ -1,0 +1,34 @@
+model: models/segformer/b2-05/best
+size: 1536
+fill: 114
+device: auto
+seed: 42
+epochs: 50
+patience: 20
+batch: 1
+accumulate: 1
+encoder_lr: 0.000005
+decoder_lr: 0.00005
+weight_decay: 0.01
+amp: true
+gate:
+  threshold: 0.5
+  min_confidence: 0.75
+  min_area: 0.40
+  max_area: 1.0
+  min_aspect: 0.2
+  max_aspect: 5.0
+  min_rectangularity: 0.90
+  conflict_ratio: 0.15
+  min_contrast: 20
+  inset_px: 0
+  max_loss_px: 50
+# Distances are in original scan pixels. Missing boundary section selects V1.
+boundary:
+  tolerance_px: 50
+  outer_px: 120
+  inside_px: 50
+  tolerance_weight: 0.3
+  outer_weight: 4.0
+  inside_weight: 2.0
+  fp: 0.6  # FN = 1 - fp
