@@ -1,45 +1,19 @@
 # PrintDetetion · 8K / 16K 线扫印刷品定位
 
-SegFormer 分割产品前景并输出原图尺寸的 Mask。下面的命令在 Windows 命令提示符（CMD）中执行。
+SegFormer 语义分割项目：从 8K/16K 8-bit 线扫图像中分割印刷品前景，输出原图尺寸的 0/255 Mask，并由 C++ 库拟合内缩矩形供下游缺陷检测使用。原 YOLO 检测方案已废弃删除。
 
-| 用途 | SegFormer |
+- 单品拍摄于不锈钢滚筒传送带，打光后背景偏白亮、产品灰度偏低
+- 推理端默认按配置内缩（V1 每边 30 像素 / V2 靠边界损失贴边），下游要求 ROI 不含背景
+- Python 端完成数据准备（批次化增量缓存）、训练、导出与验收；C++ 端基于 OpenCV + ONNX Runtime 部署同一 ONNX 模型，训练端与部署端逐像素对齐
+- 数据按批次目录追加（one、two、…），prepare 增量更新缓存并做像素查重
+
+| 内容 | 位置 |
 |---|---|
-| 运行指南 | [分割流程](docs/segformer/README.md) |
-| Python 源码 | [src/segformer](src/segformer/) |
-| 参数与标注配置 | [configs/segformer](configs/segformer/) |
-| 命令行入口 | [scripts/segformer/run.py](scripts/segformer/run.py) |
-| 自动化测试 | [tests/segformer](tests/segformer/) |
-| C++ 接口 | [产品分割](cpp/include/segformer/product_segmenter.h) · [编译与打包](docs/segformer/cpp.md) |
-| 权重与训练日志 | `models/segformer/` |
-| 推理和验收输出 | `outputs/segformer/` |
+| 运行指南（环境/训练/验收） | [docs/segformer/README.md](docs/segformer/README.md) |
+| C++ 库与 Windows/Mac 构建 | [docs/segformer/cpp.md](docs/segformer/cpp.md) |
+| 工程约定 | [agent.md](agent.md) |
+| Python 源码 / C++ 源码 | [src/segformer](src/segformer/) · [cpp](cpp/) |
+| 配置 | [configs/segformer](configs/segformer/) |
+| 测试 | [tests/segformer](tests/segformer/) |
 
-## 本地模板测试
-
-把图片放进 `datasets/test/`，在 Mac 上双击 [运行测试.command](scripts/segformer/运行测试.command)。每次结果写入 `outputs/segformer/b2-05/runs/` 下的独立目录。Windows 操作见 [C++ 指南](docs/segformer/cpp.md)。
-
-训练权重、训练日志和部署文件统一放在 `models/segformer/b2-05/` 下。保留 `best/`、`last/` 和 `history.jsonl`。其中 `onnx/` 包含配套的 `product.onnx` 和 `pipeline.json`，两者一起更新。原图、权重和部署文件均不随 Git 分发。
-
-## 快速检查
-
-完整项目在 macOS 和 Windows 上共用 Python 3.12 与 uv.lock。示例项目路径为 `D:\PrintDetetion`，请按服务器实际位置修改第一行。普通依赖来自阿里云 PyPI 镜像，Windows 使用阿里云 PyTorch CUDA 12.8 镜像，Mac 使用原生版本。
-
-```cmd
-cd /d "D:\PrintDetetion"
-set "UV_HTTP_TIMEOUT=600"
-uv sync --locked
-uv run --locked python scripts\check_gpu.py
-uv run --locked printdetetion --help
-uv run --locked pytest -q tests\segformer
-```
-
-GPU 验证脚本由分割方案使用。可用 `--device cuda:1` 指定第二张可见显卡。看到 `[PASS]` 表示所选 GPU 已通过前向和反向数值检查。
-
-独立分割增量包使用 [requirements/segformer.txt](requirements/segformer.txt)，完整项目无需额外安装。模型的预训练权重和原始数据另行准备。已有环境若需保留未纳入锁文件的工具，可使用 `uv sync --locked --inexact`。
-
-## 从旧目录迁移
-
-- Python 导入路径由 `printdetetion.*` 和 `printdetetion.segmentation.*` 改为 `segformer.*`。同步到另一台机器时，用新脚本入口或重新安装项目以刷新命令。
-- 原图和标注仍按实际路径传入。数据按批次目录追加（one、two、three…），每批内部 images/{train,val} 与 labels/{train,val}。prepare 增量更新同一 cache，细节见[分割流程](docs/segformer/README.md)。数据、权重和结果不随 Git 分发。
-- SegFormer 在原图上默认每边内缩 30 像素。带标注验收时查看 `fp` 和 `inward_px`，分别检查背景泄漏和边缘损失。
-
-共用资料包括 [工程约定](agent.md)。[SegFormer 历史资料](docs/segformer/history/) 保留当时的目录和命令，当前操作请使用上方运行指南。
+权重、数据与输出不随 Git 分发；历史资料在 [docs/segformer/history](docs/segformer/history/)。
