@@ -108,6 +108,8 @@ datasets/segformer/
 
 默认 --root 为 `datasets\segformer`。脚本不读取 val，按文件名排除 8.bmp、Pic_2026_09_23_134820_3.bmp 和 Pic_2026_09_23_135212_7.bmp，不检查改名副本或近似图。输出目录必须新建且位于输入根目录之外。脚本不会更新训练缓存。
 
+完整训练集可直接在服务器上使用[独立合成数据生成器](generate.md)，输出到单独的 datasets/generated 目录。
+
 ## 3. Windows 训练入口
 
 ### V2 从 b2-05 微调
